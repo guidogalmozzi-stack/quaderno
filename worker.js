@@ -6,6 +6,7 @@ const CH = 1048576, REC = CH + 28, ITER = 1000000;
 const te = new TextEncoder(), td = new TextDecoder();
 let master = null, dir = null;
 const files = new Map();   // id -> {id,key,name,size,type,mtime,done,chain}
+let albums = [], albumSlot = null;   // {n,seq}
 const open = new Map();    // id -> sync handle
 const rnd = n => crypto.getRandomValues(new Uint8Array(n));
 const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
@@ -94,14 +95,32 @@ async function load() {
     const id = n.slice(0, -2);
     try {
       const m = JSON.parse(td.decode(await unseal(id, 'm', await readSmall(n))));
-      const f = { id, ...m, done: false, chain: null };
+      const f = { id, ...m, done: false, chain: null, th: has.has(id + '.t') };
       if (has.has(id + '.d')) {
         try { f.chain = td.decode(await unseal(id, 'd', await readSmall(id + '.d'))); f.done = true; } catch { /* resta incompleto */ }
       }
       files.set(id, f);
     } catch { unreadable++; }
   }
+  if (!await loadAlbums(has)) unreadable++;
   return unreadable;
+}
+/* album: un solo elenco cifrato, scritto a turno in due posti cosi' una scrittura interrotta non lo rovina */
+async function loadAlbums(has) {
+  albums = []; albumSlot = null; let bad = 0;
+  for (const n of ['a0', 'a1']) if (has.has(n)) {
+    try {
+      const j = JSON.parse(td.decode(await unseal('album', 'a', await readSmall(n))));
+      if (!albumSlot || j.seq > albumSlot.seq) { albumSlot = { n, seq: j.seq }; albums = j.albums; }
+    } catch { bad++; }
+  }
+  for (const a of albums) a.items = a.items.filter(id => files.has(id));
+  return albumSlot || !bad;
+}
+async function storeAlbums() {
+  const n = albumSlot && albumSlot.n === 'a0' ? 'a1' : 'a0', seq = albumSlot ? albumSlot.seq + 1 : 1;
+  await writeSmall(n, await seal('album', 'a', te.encode(JSON.stringify({ seq, albums }))));
+  albumSlot = { n, seq };
 }
 async function handle(id) {
   if (!open.has(id)) {
@@ -159,7 +178,7 @@ const ops = {
   },
   async wipe() {
     for (const id of [...open.keys()]) closeOne(id);
-    master = null; keys.clear(); files.clear();
+    master = null; keys.clear(); files.clear(); albums = []; albumSlot = null;
     await rm('h0'); await rm('h1');           // senza questi, il resto e' gia' illeggibile
     const names = [];
     for await (const [n] of (await root()).entries()) names.push(n);
@@ -169,10 +188,34 @@ const ops = {
   usage,
   list() { return [...files.values()]; },
   readChunk,
-  async del(id) {
-    closeOne(id);
-    await rm(id + '.d'); await rm(id + '.b'); await rm(id + '.m');
-    files.delete(id); keys.delete(id);
+  async del(ids) {
+    for (const id of ids) {
+      closeOne(id);
+      await rm(id + '.d'); await rm(id + '.t'); await rm(id + '.b'); await rm(id + '.m');
+      files.delete(id); keys.delete(id);
+    }
+    if (albums.some(a => a.items.some(id => !files.has(id)))) {
+      for (const a of albums) a.items = a.items.filter(id => files.has(id));
+      await storeAlbums();
+    }
+  },
+  /* anteprima: cifrata con la chiave del suo file */
+  async thumb(id) { return need(id).th ? unseal(id, 't', await readSmall(id + '.t')) : null; },
+  async setThumb(id, buf) { const f = need(id); await writeSmall(id + '.t', await seal(id, 't', buf)); f.th = true; },
+  albums() { return albums; },
+  async setAlbums(list) {
+    const old = albums;
+    albums = list.map(a => ({ id: String(a.id), name: String(a.name).slice(0, 100), items: [...new Set(a.items)].filter(id => files.has(id)) }));
+    try { await storeAlbums(); } catch (e) { albums = old; throw e; }
+    return albums;
+  },
+  /* album in arrivo da un altro telefono: si uniscono a quelli con lo stesso nome */
+  async mergeAlbum(name, keysIn) {
+    const byKey = new Map([...files.values()].filter(f => f.done).map(f => [f.key, f.id]));
+    let a = albums.find(x => x.name === name);
+    if (!a) albums.push(a = { id: hex(rnd(8)), name: String(name).slice(0, 100), items: [] });
+    for (const k of keysIn) { const id = byKey.get(k); if (id && !a.items.includes(id)) a.items.push(id); }
+    await storeAlbums();
   },
   /* ricezione: stessa strada per file scelti sul telefono e per quelli in arrivo */
   async begin(it) {
@@ -181,7 +224,7 @@ const ops = {
       f = { id: hex(rnd(16)), key: it.key, name: it.name, size: it.size, type: it.type, mtime: it.mtime };
       const { id, ...m } = f;
       await writeSmall(id + '.m', await seal(id, 'm', te.encode(JSON.stringify(m))));
-      f.done = false; f.chain = null;
+      f.done = false; f.chain = null; f.th = false;
       files.set(id, f);
     }
     if (f.size !== it.size) throw new Error('Dimensione diversa');

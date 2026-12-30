@@ -1,0 +1,288 @@
+'use strict';
+/* Libreria, album e visione a schermo intero. Usa le funzioni di app.js. */
+const EXT = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic', heif: 'image/heif', avif: 'image/avif', tif: 'image/tiff', tiff: 'image/tiff', bmp: 'image/bmp', mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', pdf: 'application/pdf' };
+const base = f => f.name.split('/').pop();
+const ext = f => (/\.([^.]{1,5})$/.exec(f.name) || [, ''])[1].toLowerCase();
+const typeOf = f => f.type || EXT[ext(f)] || 'application/octet-stream';
+const kind = f => { const t = typeOf(f).split('/')[0]; return t === 'image' || t === 'video' || t === 'audio' ? t : 'doc'; };
+const S = { tab: 'lib', filter: 'all', album: null, list: [], albums: [], sel: null, adding: null };
+const byId = id => S.list.find(f => f.id === id);
+const time = s => { s = Math.round(s); const m = Math.floor(s / 60), h = Math.floor(m / 60); return (h ? h + ':' + String(m % 60).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0'); };
+
+/* --- finestre --- */
+function sheet(title, options, extra) {
+  return new Promise(ok => {
+    const d = el('dialog', { className: 'sheet' }), end = v => { d.close(); d.remove(); ok(v); };
+    d.append(el('h2', {}, title), ...(extra ? [extra] : []), ...options.map(o => el('button', { type: 'button', className: o.c || '', onclick: () => end(o.v) }, o.t)), el('button', { type: 'button', onclick: () => end(null) }, 'Annulla'));
+    d.addEventListener('cancel', e => { e.preventDefault(); end(null); });
+    d.addEventListener('click', e => e.target === d && end(null));
+    document.body.append(d); d.showModal();
+  });
+}
+async function askName(title, value = '') {
+  const i = el('input', { type: 'text', id: 'name', value, maxLength: 100, autocomplete: 'off' }); i.setAttribute('aria-label', 'Nome dell’album');
+  const r = await sheet(title, [{ t: 'Salva', v: 1, c: 'main' }], i), n = i.value.trim();
+  if (!r) return null; if (!n) { note('Scrivi un nome per l’album'); return null; }
+  return n;
+}
+const newId = () => [...crypto.getRandomValues(new Uint8Array(8))].map(x => x.toString(16).padStart(2, '0')).join('');
+async function saveAlbums(list) { S.albums = await call('setAlbums', [list]); }
+
+/* --- anteprime: create sul telefono, conservate cifrate --- */
+const TH = 384, failed = new Set(); let making = false, viewing = false;
+function draw(src, w, h) {
+  const c = el('canvas', { width: TH, height: TH }), x = c.getContext('2d'), s = Math.min(w, h);
+  if (!s) throw new Error('vuota');
+  x.fillStyle = '#fff'; x.fillRect(0, 0, TH, TH); x.drawImage(src, (w - s) / 2, (h - s) / 2, s, s, 0, 0, TH, TH); return c;
+}
+async function wholeBlob(f, cb) { const n = Math.ceil(f.size / Link.CH), parts = []; for (let i = 0; i < n; i++) { parts.push(new Blob([await call('readChunk', [f.id, i])])); cb?.(i + 1, n); } return new Blob(parts, { type: typeOf(f) }); }
+const soon = (p, ms) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error('tempo')), ms))]);
+const once = (t, ev) => new Promise((ok, no) => { t.addEventListener(ev, ok, { once: true }); t.addEventListener('error', () => no(new Error('formato')), { once: true }); });
+async function imageThumb(f) {
+  const u = URL.createObjectURL(await wholeBlob(f)), i = new Image();
+  try { const l = once(i, 'load'); i.src = u; await soon(l, 20000); return { c: draw(i, i.naturalWidth, i.naturalHeight) }; } finally { URL.revokeObjectURL(u); }
+}
+async function videoThumb(f) {
+  const v = el('video', { muted: true, preload: 'auto', className: 'hid' }); v.setAttribute('playsinline', ''); v.setAttribute('muted', '');
+  document.body.append(v);
+  try {
+    const m = once(v, 'loadeddata'); v.src = 'stream/' + f.id; v.load(); v.play().then(() => v.pause()).catch(() => { });
+    await soon(m, 20000); let c;
+    const d = Number.isFinite(v.duration) ? v.duration : 0;
+    for (const t of [Math.min(1, d / 3), d * 0.3]) {
+      const s = once(v, 'seeked'); v.currentTime = t; await soon(s, 10000); await new Promise(r => setTimeout(r, 60));
+      c = draw(v, v.videoWidth, v.videoHeight);
+      const px = c.getContext('2d').getImageData(0, 0, TH, TH).data; let sum = 0; for (let i = 0; i < px.length; i += 1604) sum += px[i] + px[i + 1] + px[i + 2];
+      if (sum / (px.length / 1604) > 24) break;               // non tenere un fotogramma nero
+    }
+    return { c, d };
+  } finally { v.removeAttribute('src'); v.load(); v.remove(); }
+}
+async function makeThumb(f) {
+  const { c, d } = await (kind(f) === 'image' ? imageThumb(f) : videoThumb(f));
+  const jpg = new Uint8Array(await (await new Promise((ok, no) => c.toBlob(b => b ? ok(b) : no(new Error('vuota')), 'image/jpeg', 0.8))).arrayBuffer());
+  const out = new Uint8Array(4 + jpg.length); new DataView(out.buffer).setFloat32(0, d || 0); out.set(jpg, 4);
+  await call('setThumb', [f.id, out.buffer]); f.th = true;
+}
+const lacks = f => !f.th && !failed.has(f.id) && (kind(f) === 'image' || kind(f) === 'video');
+async function thumbLoop() {
+  if (making) return; making = true;
+  try {
+    for (;;) {
+      if (!unlocked) return;
+      if (busy || viewing || document.hidden) { await new Promise(r => setTimeout(r, 400)); continue; }
+      const seen = [...document.querySelectorAll('.tile[data-near]')].map(t => byId(t.dataset.id)).find(f => f && lacks(f));
+      const f = seen || S.list.find(lacks); if (!f) break;
+      const st = document.getElementById('prep'); if (st) st.textContent = 'Preparo le anteprime: ne mancano ' + nf.format(S.list.filter(lacks).length);
+      try { await makeThumb(f); for (const t of document.querySelectorAll(`.tile[data-id="${f.id}"][data-near]`)) fill(t); }
+      catch (e) { if (/Spazio/.test(e.message)) { note('Spazio esaurito: non posso creare altre anteprime.'); return; } failed.add(f.id); }
+    }
+  } finally { making = false; const st = document.getElementById('prep'); if (st) st.textContent = ''; }
+}
+async function thumbURL(id) {
+  const b = await call('thumb', [id]); if (!b) return null;
+  return { d: new DataView(b).getFloat32(0), u: URL.createObjectURL(new Blob([new Uint8Array(b, 4)], { type: 'image/jpeg' })) };
+}
+async function fill(t) {
+  const f = byId(t.dataset.id); if (!f?.th || t.querySelector('img') || t.dataset.busy) return;
+  t.dataset.busy = 1;
+  try {
+    const r = await thumbURL(f.id); if (!r) return;
+    if (!t.dataset.near || !t.isConnected) return URL.revokeObjectURL(r.u);
+    t.querySelector('.ph')?.remove(); t.prepend(el('img', { src: r.u, alt: '', draggable: false }));
+    if (r.d && !t.querySelector('.dur')) t.append(el('span', { className: 'dur' }, time(r.d)));
+  } catch { } finally { delete t.dataset.busy; }
+}
+const near = new IntersectionObserver(es => { for (const { target: t, isIntersecting: on } of es) {
+  if (on) { t.dataset.near = 1; fill(t); } else { delete t.dataset.near; const i = t.querySelector('img'); if (i) { URL.revokeObjectURL(i.src); i.replaceWith(ph(byId(t.dataset.id))); } }
+} }, { rootMargin: '800px 0px' });
+const ph = f => el('span', { className: 'ph' }, !f ? '' : { image: 'Foto', video: 'Video', audio: 'Audio' }[kind(f)] || ext(f).toUpperCase() || 'File');
+
+/* --- griglia con selezione a trascinamento --- */
+function tile(f, i) {
+  const k = kind(f), t = el('button', { type: 'button', className: 'tile' }, ph(f), k === 'image' || k === 'video' ? null : el('span', { className: 'nm' }, base(f)), el('span', { className: 'ck' }));
+  t.dataset.id = f.id; t.dataset.i = i; t.setAttribute('aria-label', base(f)); near.observe(t); return t;
+}
+const month = new Intl.DateTimeFormat('it-IT', { month: 'long', year: 'numeric' });
+function grid(list, headings) {
+  near.disconnect();
+  const g = el('div', { className: 'grid' }); let last = '';
+  list.forEach((f, i) => { if (headings) { const m = month.format(f.mtime || 0); if (m !== last) g.append(el('h2', {}, last = m)); } g.append(tile(f, i)); });
+  const tiles = [...g.querySelectorAll('.tile')]; let t0 = null, block = 0, timer, raf;
+  const at = (x, y) => document.elementFromPoint(x, y)?.closest?.('.tile');
+  const paint = () => { for (const t of tiles) { const on = !!S.sel?.has(t.dataset.id); t.classList.toggle('on', on); S.sel ? t.setAttribute('aria-pressed', on) : t.removeAttribute('aria-pressed'); } rehead(); bar(list); };
+  const range = () => {
+    const t = at(t0.lx, t0.ly); if (!t || t === t0.last) return; t0.last = t; const a = t0.i, b = +t.dataset.i; S.sel = new Set(t0.base);
+    for (let i = Math.min(a, b); i <= Math.max(a, b); i++) t0.add ? S.sel.add(list[i].id) : S.sel.delete(list[i].id);
+    paint();
+  };
+  const roll = () => { if (t0?.mode !== 'drag') return; const v = t0.ly < 110 ? -10 : t0.ly > innerHeight - 150 ? 10 : 0; if (v) { scrollBy(0, v); range(); } raf = requestAnimationFrame(roll); };
+  const drag = () => { t0.mode = 'drag'; t0.last = null; t0.base = new Set(S.sel); t0.add = !S.sel.has(list[t0.i].id); range(); raf = requestAnimationFrame(roll); };
+  g.addEventListener('touchstart', e => {
+    clearTimeout(timer); const t = e.target.closest('.tile'); if (!t || e.touches.length > 1) return void (t0 = null);
+    const { clientX: x, clientY: y } = e.touches[0]; t0 = { x, y, lx: x, ly: y, i: +t.dataset.i, mode: null };
+    if (!S.sel) timer = setTimeout(() => { if (t0 && !t0.mode) { S.sel = new Set(); drag(); } }, 450);
+  }, { passive: true });
+  g.addEventListener('touchmove', e => {
+    if (!t0) return; const { clientX: x, clientY: y } = e.touches[0]; t0.lx = x; t0.ly = y;
+    const dx = Math.abs(x - t0.x), dy = Math.abs(y - t0.y);
+    if (!t0.mode && (dx > 8 || dy > 8)) { clearTimeout(timer); if (S.sel && dx > dy) drag(); else t0.mode = 'scroll'; }
+    if (t0.mode === 'drag') { if (e.cancelable) e.preventDefault(); range(); }
+  }, { passive: false });
+  const stop = () => { clearTimeout(timer); cancelAnimationFrame(raf); if (t0?.mode === 'drag') block = Date.now(); t0 = null; };
+  g.addEventListener('touchend', stop); g.addEventListener('touchcancel', stop);
+  g.addEventListener('contextmenu', e => e.preventDefault());
+  g.addEventListener('click', e => {
+    const t = e.target.closest('.tile'); if (!t || Date.now() - block < 400) return;
+    if (!S.sel) return viewer(list, +t.dataset.i);
+    S.sel.has(t.dataset.id) ? S.sel.delete(t.dataset.id) : S.sel.add(t.dataset.id); paint();
+  });
+  g.paint = paint; return g;
+}
+
+/* --- barre --- */
+let current = null;
+function bar(list) {
+  document.getElementById('bar')?.remove();
+  const b = el('nav', { id: 'bar' }), n = S.sel?.size || 0, act = (t, f, c = '', off = !n) => { const x = btn(t, f, c); x.disabled = off; return x; };
+  if (S.adding) b.append(act(n ? `Aggiungi ${n}` : 'Aggiungi', async () => {
+    const id = S.adding, add = [...S.sel]; await saveAlbums(S.albums.map(a => a.id === id ? { ...a, items: [...a.items, ...add] } : a)); S.adding = null; S.sel = null; S.tab = 'alb'; S.album = id; await home();
+  }, 'main'), act('Annulla', () => { S.album = S.adding; S.adding = null; S.sel = null; S.tab = 'alb'; render(); }, '', false));
+  else if (S.sel) {
+    b.append(act('Album', () => toAlbum([...S.sel])), act('Salva fuori', () => exportFiles([...S.sel].map(byId))));
+    if (S.album) b.append(act('Togli', async () => { const s = S.sel; await saveAlbums(S.albums.map(a => a.id === S.album ? { ...a, items: a.items.filter(i => !s.has(i)) } : a)); S.sel = null; await home(); }));
+    b.append(act('Elimina', () => removeFiles([...S.sel]), 'del'));
+  } else for (const [k, t] of [['lib', 'Libreria'], ['alb', 'Album'], ['set', 'Impostazioni']]) {
+    const x = el('button', { type: 'button', className: S.tab === k ? 'now' : '', onclick: () => { S.tab = k; S.album = null; render(); } }, t); if (S.tab === k) x.setAttribute('aria-current', 'page'); b.append(x);
+  }
+  document.body.append(b);
+  const c = document.getElementById('count'); if (c) c.textContent = S.sel ? (n ? files(n) + (n === 1 ? ' selezionato' : ' selezionati') : 'Tocca o trascina il dito') : files(list?.length || 0);
+}
+let remake = null, headKey = '';
+const hk = list => !S.sel ? 'no' : S.sel.size === list?.length ? 'all' : 'some';
+function rehead() { const h = document.querySelector('#app > header'); if (h && remake && remake.key() !== headKey) h.replaceWith(remake()); }
+function head(...a) { remake = () => makeHead(...a); remake.key = () => hk(a[1]); return remake(); }
+function makeHead(title, list, ...more) {
+  headKey = hk(list);
+  const pickBtn = list?.length && !S.adding ? btn(S.sel ? 'Fine' : 'Seleziona', () => { S.sel = S.sel ? null : new Set(); current?.paint(); }, 'small') : null;
+  const all = S.sel && list?.length ? btn(S.sel.size === list.length ? 'Nessuno' : 'Tutti', () => { S.sel = new Set(S.sel.size === list.length ? [] : list.map(f => f.id)); current?.paint(); }, 'small') : null;
+  return el('header', {}, el('div', {}, el('h1', {}, title), el('p', { id: 'count', className: 'mute' })), el('div', { className: 'acts' }, ...(S.sel ? [] : more), all, pickBtn));
+}
+function screen(...k) { const y = scrollY; $app.replaceChildren(...k.filter(Boolean)); document.body.classList.add('app'); return y; }
+
+/* --- schermate --- */
+async function home() {
+  S.list = (await call('list')).filter(f => f.done).sort((a, b) => (b.mtime || 0) - (a.mtime || 0) || a.name.localeCompare(b.name, 'it', { numeric: true }));
+  S.albums = await call('albums'); S.prot = await protection(false);
+  if (S.album && !S.albums.some(a => a.id === S.album)) S.album = null;
+  await render(true); thumbLoop();
+}
+async function render(keep) {
+  const y = await (S.tab === 'set' ? settings() : S.tab === 'alb' ? (S.album ? albumView() : albumList()) : library());
+  scrollTo(0, keep ? y : 0);
+}
+function library() {
+  const list = S.filter === 'all' ? S.list : S.list.filter(f => S.filter === 'doc' ? !['image', 'video'].includes(kind(f)) : kind(f) === S.filter);
+  const pick = el('input', { type: 'file', multiple: true, id: 'pick', onchange: e => addFiles([...e.target.files]) });
+  const chips = el('div', { className: 'chips' }, ...[['all', 'Tutto'], ['image', 'Foto'], ['video', 'Video'], ['doc', 'Altri file']].map(([k, t]) => { const b = el('button', { type: 'button', className: S.filter === k ? 'now' : '', onclick: () => { S.filter = k; render(); } }, t); b.setAttribute('aria-pressed', S.filter === k); return b; }));
+  current = grid(list, true);
+  const y = screen(head(S.adding ? 'Scegli gli elementi' : 'Libreria', list, S.adding ? null : btn('Aggiungi', async () => {
+    const r = await sheet('Aggiungi', [{ t: 'Da questo iPhone', v: 'pick', c: 'main' }, { t: 'Ricevi da Mac o da un altro iPhone', v: 'recv' }]);
+    if (r === 'pick') pick.click(); if (r === 'recv') receiveScreen();
+  }, 'small main')), pick, S.prot ? null : p('NON protetti dalla pulizia automatica: vedi Impostazioni', 'bad'), chips, el('p', { id: 'prep', className: 'mute' }),
+    list.length ? current : p(S.list.length ? 'Nessun elemento di questo tipo.' : 'Ancora vuota. Tocca «Aggiungi» per iniziare.', 'mute'));
+  current.paint(); return y;
+}
+function albumList() {
+  near.disconnect(); current = null; remake = null;
+  const cards = S.albums.map(a => {
+    const cover = a.items.map(byId).find(f => f?.th) || byId(a.items[0]);
+    const t = el('button', { type: 'button', className: 'alb', onclick: () => { S.album = a.id; render(); } }, el('span', { className: 'tile' }, ph(cover)), el('strong', {}, a.name), el('span', { className: 'mute' }, files(a.items.length)));
+    if (cover) { const c = t.firstChild; c.dataset.id = cover.id; near.observe(c); } return t;
+  });
+  const y = screen(el('header', {}, el('div', {}, el('h1', {}, 'Album')), el('div', { className: 'acts' }, btn('Nuovo album', async () => { const id = await createAlbum([]); if (id) { S.album = id; render(); } }, 'small main'))),
+    cards.length ? el('div', { className: 'albs' }, ...cards) : p('Nessun album. Un elemento può stare in più album senza occupare altro spazio.', 'mute'));
+  bar(); return y;
+}
+function albumView() {
+  const a = S.albums.find(x => x.id === S.album), list = a.items.map(byId).filter(Boolean);
+  current = grid(list, false);
+  const y = screen(btn('‹ Album', () => { S.album = null; S.sel = null; render(); }, 'small back'), head(a.name, list, btn('Aggiungi', () => { S.adding = a.id; S.sel = new Set(); S.tab = 'lib'; S.filter = 'all'; render(); }, 'small main'), btn('Altro', async () => {
+    const r = await sheet(a.name, [{ t: 'Rinomina', v: 'ren' }, { t: 'Elimina l’album (i file restano)', v: 'del', c: 'del' }]);
+    if (r === 'ren') { const n = await askName('Rinomina album', a.name); if (n) { await saveAlbums(S.albums.map(x => x.id === a.id ? { ...x, name: n } : x)); render(true); } }
+    if (r === 'del') { await saveAlbums(S.albums.filter(x => x.id !== a.id)); S.album = null; render(); }
+  }, 'small')), list.length ? current : p('Album vuoto. Tocca «Aggiungi» per scegliere gli elementi.', 'mute'));
+  current.paint(); return y;
+}
+async function settings() {
+  const u = await call('usage'); near.disconnect(); current = null; remake = null;
+  const y = screen(el('header', {}, el('h1', {}, 'Impostazioni')),
+    el('div', { className: 'card' }, el('div', { className: 'big', id: 'gb' }, gb(u.disk)), p(exact(u.disk) + ' occupati sul telefono, anteprime comprese', 'mute'),
+      p(`${files(u.done)}, contenuto originale ${exact(u.content)}`, 'mute'), u.partial ? p(`${files(u.partial)} a metà: ripeti il caricamento per completare`, 'bad') : null,
+      u.quota ? p('Spazio che Safari dichiara: circa ' + gb(u.quota) + '. È una cifra indicativa e cresce quando aggiungi file.', 'mute') : null),
+    el('div', { className: 'card' }, S.prot ? p('Protetti dalla pulizia automatica', 'ok') : p('NON protetti dalla pulizia automatica', 'bad'),
+      p(S.prot ? 'L’iPhone ha confermato la protezione adesso.' : 'L’iPhone potrebbe cancellare i dati se manca spazio. Non caricare file importanti.', 'mute'),
+      S.prot ? null : btn('Chiedi la protezione', async () => { await protection(true); await home(); })),
+    btn('Ricevi da Mac o da un altro iPhone', receiveScreen),
+    S.list.length ? btn('Invia tutto a un altro iPhone', () => sendScreen(S.list.map(f => ({ ...f, read: i => call('readChunk', [f.id, i]) })), home, null, S.albums.map(a => ({ name: a.name, keys: a.items.map(i => byId(i)?.key).filter(Boolean) })))) : null,
+    btn('Cambia password', pwScreen), btn('Chiudi il quaderno', () => location.reload()), btn('Distruggi tutto', wipeScreen, 'del'), p('Versione ' + VERSION, 'mute'));
+  bar(); return y;
+}
+
+/* --- azioni --- */
+async function createAlbum(items) { const n = await askName('Nuovo album'); if (!n) return null; const id = newId(); await saveAlbums([...S.albums, { id, name: n, items }]); return id; }
+async function toAlbum(ids) {
+  const r = await sheet('Aggiungi a un album', [{ t: 'Nuovo album', v: 'new', c: 'main' }, ...S.albums.map(a => ({ t: a.name, v: a.id }))]); if (!r) return false;
+  if (r === 'new') { if (!await createAlbum(ids)) return false; } else await saveAlbums(S.albums.map(a => a.id === r ? { ...a, items: [...a.items, ...ids] } : a));
+  S.sel = null; if (!viewing) await home(); return true;
+}
+async function removeFiles(ids) {
+  const r = await sheet(ids.length === 1 ? 'Eliminare questo file?' : `Eliminare ${files(ids.length)}?`, [{ t: 'Elimina per sempre', v: 1, c: 'del' }], p('Spariscono dal quaderno e da tutti gli album. Non si possono recuperare.', 'mute')); if (!r) return false;
+  await call('del', [ids]); S.sel = null; await home(); return true;
+}
+async function exportFiles(fs) {
+  const st = p('', 'mute'), d = el('dialog', { className: 'sheet' }, el('h2', {}, 'Salva fuori dal quaderno'), st); let off = false;
+  const close = () => { off = true; d.close(); d.remove(); }; d.addEventListener('cancel', e => { e.preventDefault(); close(); });
+  d.append(el('button', { type: 'button', onclick: close }, 'Annulla')); document.body.append(d); d.showModal();
+  try {
+    const out = await working(async () => { const o = []; for (const [i, f] of fs.entries()) { if (off) return null; o.push(new File([await wholeBlob(f, (a, n) => st.textContent = `Preparo ${i + 1} di ${fs.length} (${Math.round(a / n * 100)}%)`)], base(f), { type: typeOf(f), lastModified: f.mtime })); } return o; });
+    if (!out || off) return;
+    st.textContent = 'La copia salvata fuori non è cifrata.'; st.className = 'bad';
+    st.after(btn('Salva adesso', async () => {
+      if (navigator.canShare?.({ files: out })) { try { await navigator.share({ files: out }); } catch (e) { if (e.name !== 'AbortError') throw e; return; } }
+      else for (const f of out) { const u = URL.createObjectURL(f); el('a', { href: u, download: f.name }).click(); setTimeout(() => URL.revokeObjectURL(u), 60000); }
+      close();
+    }, 'main'));
+  } catch (e) { close(); throw e; }
+}
+
+/* --- schermo intero: si scorre di lato --- */
+function viewer(list, start) {
+  viewing = true; let i = start, tick;
+  const strip = el('div', { className: 'strip' }), pages = list.map(() => el('div', { className: 'page' })), ttl = el('p'), sub = el('p', { className: 'mute' }), v = el('section', { id: 'viewer' }), state = new Map();
+  v.setAttribute('role', 'dialog'); v.setAttribute('aria-label', 'Schermo intero');
+  strip.append(...pages);
+  const clear = n => { const s = state.get(n); if (!s) return; state.delete(n); s.off = true; const m = pages[n].querySelector('video,audio'); if (m) { m.pause(); m.removeAttribute('src'); m.load(); } if (s.u) URL.revokeObjectURL(s.u); pages[n].replaceChildren(); };
+  const load = async n => {
+    if (n < 0 || n >= list.length || state.has(n)) return; const s = {}, f = list[n], k = kind(f), pg = pages[n]; state.set(n, s);
+    const plain = t => pg.replaceChildren(el('div', { className: 'card' }, p(base(f)), p(t, 'mute')));
+    if (k === 'image') {
+      pg.replaceChildren(p('Apro…', 'mute'));
+      try { const u = URL.createObjectURL(await wholeBlob(f)); if (s.off) return URL.revokeObjectURL(u); s.u = u; const im = el('img', { alt: base(f), draggable: false }); im.onerror = () => plain('Questo formato non si può mostrare. Usa «Salva fuori».'); im.src = u; pg.replaceChildren(im); } catch (e) { if (!s.off) plain(e.message); }
+    } else if (k === 'doc') plain('Per aprirlo usa «Salva fuori».');
+    else {
+      const m = el(k, { controls: true, preload: 'metadata' }); m.setAttribute('playsinline', ''); m.onerror = () => !s.off && plain('Questo formato non si può riprodurre. Usa «Salva fuori».');
+      m.src = 'stream/' + f.id + (k === 'video' ? '#t=0.001' : '');   // cosi' iPhone mostra il primo fotogramma
+      pg.replaceChildren(m);
+    }
+  };
+  const go = n => { if (state.has(i) && n !== i) pages[i].querySelector('video,audio')?.pause(); i = n; const f = list[i]; ttl.textContent = base(f); sub.textContent = `${i + 1} di ${list.length} · ${human(f.size)}`; for (const k of [...state.keys()]) if (Math.abs(k - i) > 1) clear(k); load(i).then(() => { load(i + 1); load(i - 1); }); };
+  const close = () => { clearTimeout(tick); for (const k of [...state.keys()]) clear(k); v.remove(); removeEventListener('keydown', key); removeEventListener('resize', fit); document.body.classList.remove('full'); viewing = false; };
+  const move = d => { const n = Math.max(0, Math.min(list.length - 1, i + d)); strip.scrollTo({ left: n * strip.clientWidth }); };
+  const key = e => { if (document.querySelector('dialog[open]')) return; if (e.key === 'Escape') close(); if (e.key === 'ArrowRight') move(1); if (e.key === 'ArrowLeft') move(-1); };
+  const fit = () => { strip.scrollLeft = i * strip.clientWidth; };
+  strip.addEventListener('scroll', () => { clearTimeout(tick); tick = setTimeout(() => { const n = Math.max(0, Math.min(list.length - 1, Math.round(strip.scrollLeft / strip.clientWidth))); if (n !== i) go(n); }, 90); });
+  v.append(el('header', {}, btn('‹ Indietro', close, 'small'), el('div', {}, ttl, sub)), strip, el('nav', {}, btn('Album', async () => { if (await toAlbum([list[i].id])) note2('Aggiunto all’album'); }), btn('Salva fuori', () => exportFiles([list[i]])), btn('Elimina', async () => { const f = list[i]; if (await removeFiles([f.id])) close(); }, 'del')));
+  document.body.append(v); document.body.classList.add('full'); addEventListener('keydown', key); addEventListener('resize', fit); fit(); go(i);
+}
+function note2(t) { note(t); const n = document.getElementById('note'); n.className = 'ok'; setTimeout(() => n.remove(), 2500); }

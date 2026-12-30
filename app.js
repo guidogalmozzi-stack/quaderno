@@ -2,7 +2,7 @@
 const $app = document.getElementById('app');
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
-const VERSION = 3;
+const VERSION = 4;
 let busy = false, unlocked = false;
 
 /* --- utilita' --- */
@@ -17,10 +17,10 @@ const secret = id => {
   for (const [k, v] of [['autocorrect', 'off'], ['autocapitalize', 'none'], ['writingsuggestions', 'false'], ['data-1p-ignore', ''], ['data-lpignore', 'true']]) e.setAttribute(k, v);
   return e;
 };
-const show = (...k) => { $app.replaceChildren(...k.filter(Boolean)); scrollTo(0, 0); };
+const show = (...k) => { document.getElementById('note')?.remove(); document.body.classList.remove('app'); $app.replaceChildren(...k.filter(Boolean)); scrollTo(0, 0); };
 const btn = (t, f, c = '') => el('button', { className: c, type: 'button', onclick: async e => { const b = e.currentTarget; b.disabled = true; try { await f(); } catch (x) { note(x.message); } finally { b.disabled = false; } } }, t);
 const p = (t, c = '') => el('p', { className: c }, t);
-function note(t) { document.getElementById('note')?.remove(); const n = el('p', { id: 'note', className: 'bad card' }, t); n.setAttribute('role', 'alert'); $app.prepend(n); scrollTo(0, 0); }
+function note(t) { document.getElementById('note')?.remove(); const n = el('button', { id: 'note', type: 'button', className: 'bad', onclick: () => n.remove() }, t); n.setAttribute('role', 'alert'); (document.querySelector('dialog[open]') || document.body).append(n); }
 const nf = new Intl.NumberFormat('it-IT'), gf = new Intl.NumberFormat('it-IT', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
 const gb = b => gf.format(b / 1e9) + ' GB', exact = b => nf.format(b) + ' byte';
 const human = b => b >= 1e9 ? gb(b) : b >= 1e6 ? nf.format(Math.round(b / 1e5) / 10) + ' MB' : nf.format(Math.ceil(b / 1e3)) + ' KB';
@@ -34,7 +34,7 @@ function startWorker() {
   W.onerror = e => { for (const x of wait.values()) x.no(new Error('Errore interno: ' + e.message)); wait.clear(); };
 }
 const call = (op, args = [], tr = []) => new Promise((ok, no) => { const id = ++seq; wait.set(id, { ok, no }); W.postMessage({ id, op, args }, tr); });
-const sink = { begin: it => call('begin', [it]), put: (id, i, b) => call('put', [id, i, b], [b]), finish: (id, c) => call('finish', [id, c]) };
+const sink = { begin: it => call('begin', [it]), put: (id, i, b) => call('put', [id, i, b], [b]), finish: (id, c) => call('finish', [id, c]), album: (n, k) => call('mergeAlbum', [n, k]) };
 async function protection(request) {
   if (!navigator.storage?.persisted) return false;
   if (await navigator.storage.persisted()) return true;
@@ -136,22 +136,6 @@ function wipeScreen() {
       show(el('h1', {}, 'Tutto distrutto'), p('Dati rimasti nel quaderno: ' + exact(u.disk) + '.', 'ok'), btn('Ricomincia', () => location.reload()));
     }, 'del')), btn('Annulla', () => location.reload()));
 }
-async function home() {
-  const [u, list, prot] = [await call('usage'), await call('list'), await protection(false)];
-  const pick = el('input', { type: 'file', multiple: true, id: 'pick', onchange: e => addFiles([...e.target.files]) });
-  const done = list.filter(f => f.done).sort((a, b) => a.name.localeCompare(b.name, 'it'));
-  show(el('h1', {}, 'Quaderno'),
-    el('div', { className: 'card' }, el('div', { className: 'big', id: 'gb' }, gb(u.disk)), p(exact(u.disk) + ' occupati sul telefono', 'mute'),
-      p(`${files(u.done)}, contenuto originale ${exact(u.content)}`, 'mute'), u.partial ? p(`${files(u.partial)} a metà: ripeti il caricamento per completare`, 'bad') : null,
-      u.quota ? p('Spazio che Safari dichiara: circa ' + gb(u.quota) + '. È una cifra indicativa e cresce quando aggiungi file.', 'mute') : null),
-    el('div', { className: 'card' }, prot ? p('Protetti dalla pulizia automatica', 'ok') : p('NON protetti dalla pulizia automatica', 'bad'),
-      p(prot ? 'L’iPhone ha confermato la protezione adesso.' : 'L’iPhone potrebbe cancellare i dati se manca spazio. Non caricare file importanti.', 'mute'),
-      prot ? null : btn('Chiedi la protezione', async () => { await protection(true); await home(); })),
-    pick, btn('Aggiungi file da questo dispositivo', () => pick.click(), 'main'), btn('Ricevi da Mac o da un altro iPhone', receiveScreen),
-    done.length ? btn('Invia tutto a un altro iPhone', () => sendScreen(done.map(f => ({ ...f, read: i => call('readChunk', [f.id, i]) })), home)) : null,
-    el('h2', {}, 'File'), done.length ? el('ul', { className: 'card' }, ...done.map(f => el('li', {}, btn(`${f.name} (${human(f.size)})`, () => fileScreen(f))))) : p('Vuota.', 'mute'),
-    el('h2', {}, 'Altro'), btn('Cambia password', pwScreen), btn('Chiudi il quaderno', () => location.reload()), btn('Distruggi tutto', wipeScreen, 'del'), p('Versione ' + VERSION, 'mute'));
-}
 async function addFiles(list) {
   if (!list.length) return;
   const pc = progressCard('Cifro e controllo i file'); show(pc.node, p('Tieni aperta questa schermata.', 'mute'));
@@ -172,24 +156,6 @@ function pwScreen() {
     await call('changePw', [o, n]); show(el('h1', {}, 'Password cambiata'), btn('Continua', home, 'main'));
   }, 'main')), btn('Annulla', home));
 }
-function fileScreen(f) {
-  const box = el('div'); let url = null; const back = () => { if (url) URL.revokeObjectURL(url); return home(); };
-  const n = Math.ceil(f.size / Link.CH), type = f.type || 'application/octet-stream';
-  const whole = async cb => { const parts = []; for (let i = 0; i < n; i++) { parts.push(new Blob([await call('readChunk', [f.id, i])])); cb?.(i + 1); } return new File(parts, f.name.split('/').pop(), { type, lastModified: f.mtime }); };
-  show(el('h1', {}, f.name.split('/').pop()), p(exact(f.size), 'mute'), box,
-    /^image\//.test(type) ? btn('Guarda', async () => { url = URL.createObjectURL(await whole()); box.replaceChildren(el('img', { className: 'full', src: url, alt: f.name })); }) : null,
-    /^(video|audio)\//.test(type) ? btn('Riproduci', () => { const v = el('video', { controls: true, src: 'stream/' + f.id }); v.setAttribute('playsinline', ''); v.onerror = () => note('Il video non parte: ' + (v.error?.message || 'errore')); box.replaceChildren(v); v.play().catch(() => { }); }) : null,
-    btn('Salva fuori dal quaderno', async () => {
-      const st = p('', 'mute'); box.replaceChildren(st);
-      const file = await working(() => whole(i => st.textContent = `Preparo ${i} di ${n}…`));
-      box.replaceChildren(p('La copia salvata fuori non è cifrata.', 'bad'), btn('Salva adesso', async () => {
-        if (navigator.canShare?.({ files: [file] })) { try { await navigator.share({ files: [file] }); } catch (e) { if (e.name !== 'AbortError') throw e; } }
-        else { const u = URL.createObjectURL(file); el('a', { href: u, download: file.name }).click(); setTimeout(() => URL.revokeObjectURL(u), 60000); }
-      }, 'main'));
-    }),
-    btn('Elimina questo file', () => { box.replaceChildren(p('Lo elimino per sempre?', 'bad'), btn('Sì, elimina', async () => { await call('del', [f.id]); await back(); }, 'del')); }, 'del'), btn('Indietro', back));
-}
-
 /* --- collegamento --- */
 function qr(code) {
   const q = qrcode(0, 'L'); q.addData(code); q.make(); const n = q.getModuleCount(), c = el('canvas', { width: n * 6, height: n * 6 }), x = c.getContext('2d');
@@ -212,7 +178,7 @@ const stopCam = c => c?.getTracks().forEach(t => t.stop());
 const HOTSPOT = 'Il Mac è collegato all’hotspot dell’iPhone. Così il collegamento diretto cade: collega tutti e due allo stesso Wi-Fi, per esempio quello di casa, e riprova.';
 const WIFI = 'Controlla che siano sullo stesso Wi-Fi e che nessuno dei due usi l’hotspot dell’altro.';
 const viaHotspot = code => /(^|[ ,])172\.20\.10\./.test(code || '');
-async function sendScreen(items, back, extra) {
+async function sendScreen(items, back, extra, albums) {
   const cam = await camera(), L = await Link.offer(); let shut = false, hot = viaHotspot(L.code);
   const quit = () => { shut = true; stopCam(cam); L.pc.close(); return back(); };
   show(el('h1', {}, 'Invia ' + files(items.length)), viaHotspot(L.code) ? p(HOTSPOT, 'bad') : p('Sull’altro dispositivo apri Quaderno e scegli «Ricevi». Devono essere sullo stesso Wi-Fi, non sull’hotspot di uno dei due.'),
@@ -224,11 +190,11 @@ async function sendScreen(items, back, extra) {
     try {
       const dc = await L.dc; w = Link.wire(L.pc, dc); await Link.opened(L.pc, dc); stopCam(cam);
       show(pc.node, p('Tieni aperti e accesi entrambi i dispositivi.', 'mute'), btn('Interrompi', () => L.pc.close()));
-      const r = await working(() => Link.sendAll(w, items, pc.set)); w.die('fine');
+      const r = await working(() => Link.sendAll(w, items, pc.set, albums)); w.die('fine');
       resultScreen(r, 'inviati', back, extra);
     } catch (e) {
       stopCam(cam); L.pc.close(); if (shut) return;
-      show(el('h1', {}, 'Interrotto'), p(hot ? HOTSPOT : e.message, 'bad'), hot ? null : p(WIFI, 'mute'), p('Non è stato cancellato nulla. Ricollegandoti riprende da dove era arrivato.'), btn('Ricollega e riprendi', () => sendScreen(items, back, extra), 'main'), btn('Esci', back));
+      show(el('h1', {}, 'Interrotto'), p(hot ? HOTSPOT : e.message, 'bad'), hot ? null : p(WIFI, 'mute'), p('Non è stato cancellato nulla. Ricollegandoti riprende da dove era arrivato.'), btn('Ricollega e riprendi', () => sendScreen(items, back, extra, albums), 'main'), btn('Esci', back));
     }
   }
 }
@@ -287,7 +253,7 @@ if ('serviceWorker' in navigator) {
         const b = new Uint8Array(await call('readChunk', [id, i])), o = i * Link.CH, s = Math.max(0, start - o), z = Math.min(b.length, stop - o + 1);
         out.set(b.subarray(s, z), o + s - start);
       }
-      port.postMessage({ buf: out.buffer, size: f.size, type: f.type }, [out.buffer]);
+      port.postMessage({ buf: out.buffer, size: f.size, type: typeOf(f) }, [out.buffer]);
     } catch (x) { port.postMessage({ err: x.message }); }
   });
 }

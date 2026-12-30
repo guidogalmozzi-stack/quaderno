@@ -57,7 +57,8 @@ const Link = (() => {
       die, json: o => send(JSON.stringify(o)), recv: () => until(() => inbox.shift()),
       poll: () => inbox.shift(),
       async bin(h, data) { await until(() => dc.bufferedAmount < 1048576 ? true : undefined); const f = new Uint8Array(12 + data.length), v = new DataView(f.buffer); h.forEach((x, i) => v.setUint32(i * 4, x)); f.set(data, 12); send(f); },
-      async drain() { await until(() => dc.bufferedAmount === 0 ? true : undefined); },
+      // i messaggi piccoli non fanno scattare 'bufferedamountlow': si guarda a intervalli
+      async drain() { while (dc.bufferedAmount && !dead) await new Promise(r => setTimeout(r, 20)); },
     };
   }
   const opened = (pc, dc) => new Promise((ok, no) => {
@@ -73,7 +74,8 @@ const Link = (() => {
   const hex = b => [...b].map(x => x.toString(16).padStart(2, '0')).join('');
 
   /* items: [{key,name,size,type,mtime,read(i)}] -> risultato {sent, failed:[{name,why}]} */
-  async function sendAll(w, items, prog) {
+  async function sendAll(w, items, prog, albums = []) {
+    const sentKey = new Map();
     const total = items.reduce((a, x) => a + x.size, 0), failed = [];
     let base = 0, okN = 0;
     w.json({ t: 'hello', n: items.length, total });
@@ -107,12 +109,16 @@ const Link = (() => {
         }
         w.json({ t: 'end', idx, chain: hex(c) });
         const r = await next();
-        if (r.t === 'ok') done = true;
+        if (r.t === 'ok') { done = true; sentKey.set(it.key, key); }
         else if (r.t === 'conflict') key += '#';
         else why = 'il controllo finale non torna';
       }
       done ? okN++ : failed.push({ name: it.name, why });
       base += it.size;
+    }
+    for (const a of albums) {
+      const ks = a.keys.map(k => sentKey.get(k)).filter(Boolean);
+      for (let i = 0; i === 0 || i < ks.length; i += 400) { w.json({ t: 'album', name: a.name, keys: ks.slice(i, i + 400) }); await w.drain(); }
     }
     w.json({ t: 'bye', ok: okN });
     const f = await next();
@@ -147,6 +153,7 @@ const Link = (() => {
           if (r === 'ok') { okN++; base += cur.size; prog({ idx: cur.idx, n: hello.n, name: cur.name, bytes: base, total: hello.total }); }
           w.json({ t: r });
         } else if (m.t === 'skip') base += cur.size;
+        else if (m.t === 'album') { if (typeof m.name === 'string' && Array.isArray(m.keys)) await sink.album(m.name, m.keys); }
         else if (m.t === 'bye') { w.json({ t: 'final', ok: okN }); await w.drain(); return { sent: okN, n: hello.n, total: hello.total }; }
       }
     } catch (e) { try { w.json({ t: 'err', why: e.message }); await w.drain(); } catch { } throw e; }

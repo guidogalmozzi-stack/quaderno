@@ -1,7 +1,7 @@
 'use strict';
 /* Tiene l'app sul telefono (si apre senza rete) e serve i video decifrati a pezzi. */
-const V = 'quaderno-3';
-const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'link.js', 'worker.js', 'lib/jsQR.js', 'lib/qrcode.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
+const V = 'quaderno-4';
+const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'link.js', 'gallery.js', 'worker.js', 'lib/jsQR.js', 'lib/qrcode.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(V).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' }))))));
 self.addEventListener('activate', e => e.waitUntil((async () => {
   for (const k of await caches.keys()) if (k !== V && k.startsWith('quaderno-')) await caches.delete(k);
