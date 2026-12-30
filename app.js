@@ -2,6 +2,7 @@
 const $app = document.getElementById('app');
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+const VERSION = 2;
 let busy = false, unlocked = false;
 
 /* --- utilita' --- */
@@ -10,6 +11,12 @@ function el(tag, attrs = {}, ...kids) {
   for (const [k, v] of Object.entries(attrs)) k.startsWith('on') ? e.addEventListener(k.slice(2), v) : k in e && k !== 'list' ? e[k] = v : e.setAttribute(k, v);
   e.append(...kids.filter(k => k != null)); return e;
 }
+/* Campo coperto che iPhone non tratta come password da salvare. Se il browser non sa coprirlo, resta un campo password. */
+const secret = id => {
+  const cover = CSS.supports('-webkit-text-security', 'disc'), e = el('input', { type: cover ? 'text' : 'password', id, className: 'sec', autocomplete: 'off', spellcheck: false });
+  for (const [k, v] of [['autocorrect', 'off'], ['autocapitalize', 'none'], ['writingsuggestions', 'false'], ['data-1p-ignore', ''], ['data-lpignore', 'true']]) e.setAttribute(k, v);
+  return e;
+};
 const show = (...k) => { $app.replaceChildren(...k.filter(Boolean)); scrollTo(0, 0); };
 const btn = (t, f, c = '') => el('button', { className: c, type: 'button', onclick: async e => { const b = e.currentTarget; b.disabled = true; try { await f(); } catch (x) { note(x.message); } finally { b.disabled = false; } } }, t);
 const p = (t, c = '') => el('p', { className: c }, t);
@@ -103,9 +110,9 @@ async function gate() {
   const s = await call('status');
   if (s.exists) return lockScreen(s);
   if (s.leftovers) return show(el('h1', {}, 'Quaderno'), p('Ci sono dati che non si possono più aprire. Occupano ' + gb(s.disk) + '.'), btn('Distruggi e ricomincia', wipeScreen, 'del'));
-  const a = el('input', { type: 'password', autocomplete: 'new-password', id: 'pw1' }), b = el('input', { type: 'password', autocomplete: 'new-password', id: 'pw2' });
+  const a = secret('k1'), b = secret('k2');
   show(el('h1', {}, 'Crea il quaderno'), 
-    el('div', { className: 'card' }, el('label', { htmlFor: 'pw1' }, 'Password (almeno 12 caratteri)'), a, el('label', { htmlFor: 'pw2' }, 'Ripeti la password'), b,
+    el('div', { className: 'card' }, el('label', { htmlFor: 'k1' }, 'Password (almeno 12 caratteri)'), a, el('label', { htmlFor: 'k2' }, 'Ripeti la password'), b,
       p('Se la dimentichi, i dati sono persi. Non esiste un recupero.', 'mute'),
       btn('Crea', async () => {
         if (a.value.length < 12) throw new Error('La password deve avere almeno 12 caratteri');
@@ -114,9 +121,9 @@ async function gate() {
       }, 'main')));
 }
 function lockScreen(s) {
-  const a = el('input', { type: 'password', autocomplete: 'current-password', id: 'pw' });
+  const a = secret('k0');
   const go = async () => { const pw = a.value; a.value = ''; const r = await call('unlock', [pw]); unlocked = true; await protection(true); await home(); if (r.unreadable) note(`${files(r.unreadable)} non si può leggere. Non ho cancellato nulla.`); };
-  show(el('h1', {}, 'Quaderno chiuso'), el('div', { className: 'card' }, el('label', { htmlFor: 'pw' }, 'Password'), a, btn('Apri', go, 'main')),
+  show(el('h1', {}, 'Quaderno chiuso'), el('div', { className: 'card' }, el('label', { htmlFor: 'k0' }, 'Password'), a, btn('Apri', go, 'main')),
     p('Occupa ' + gb(s.disk) + '.', 'mute'), btn('Distruggi tutto', wipeScreen, 'del'));
   a.addEventListener('keydown', e => e.key === 'Enter' && go().catch(x => note(x.message)));
 }
@@ -136,14 +143,14 @@ async function home() {
   show(el('h1', {}, 'Quaderno'),
     el('div', { className: 'card' }, el('div', { className: 'big', id: 'gb' }, gb(u.disk)), p(exact(u.disk) + ' occupati sul telefono', 'mute'),
       p(`${files(u.done)}, contenuto originale ${exact(u.content)}`, 'mute'), u.partial ? p(`${files(u.partial)} a metà: ripeti il caricamento per completare`, 'bad') : null,
-      u.quota ? p('Limite concesso dall’iPhone: circa ' + gb(u.quota), 'mute') : null),
+      u.quota ? p('Spazio che Safari dichiara: circa ' + gb(u.quota) + '. È una cifra indicativa e cresce quando aggiungi file.', 'mute') : null),
     el('div', { className: 'card' }, prot ? p('Protetti dalla pulizia automatica', 'ok') : p('NON protetti dalla pulizia automatica', 'bad'),
       p(prot ? 'L’iPhone ha confermato la protezione adesso.' : 'L’iPhone potrebbe cancellare i dati se manca spazio. Non caricare file importanti.', 'mute'),
       prot ? null : btn('Chiedi la protezione', async () => { await protection(true); await home(); })),
     pick, btn('Aggiungi file da questo dispositivo', () => pick.click(), 'main'), btn('Ricevi da Mac o da un altro iPhone', receiveScreen),
     done.length ? btn('Invia tutto a un altro iPhone', () => sendScreen(done.map(f => ({ ...f, read: i => call('readChunk', [f.id, i]) })), home)) : null,
     el('h2', {}, 'File'), done.length ? el('ul', { className: 'card' }, ...done.map(f => el('li', {}, btn(`${f.name} (${human(f.size)})`, () => fileScreen(f))))) : p('Vuota.', 'mute'),
-    el('h2', {}, 'Altro'), btn('Cambia password', pwScreen), btn('Chiudi il quaderno', () => location.reload()), btn('Distruggi tutto', wipeScreen, 'del'));
+    el('h2', {}, 'Altro'), btn('Cambia password', pwScreen), btn('Chiudi il quaderno', () => location.reload()), btn('Distruggi tutto', wipeScreen, 'del'), p('Versione ' + VERSION, 'mute'));
 }
 async function addFiles(list) {
   if (!list.length) return;
@@ -158,7 +165,7 @@ function resultScreen(r, verb, back, extra) {
     all && extra ? p(extra) : null, btn('Continua', back, 'main'));
 }
 function pwScreen() {
-  const f = ['Password attuale', 'Nuova password (almeno 12 caratteri)', 'Ripeti la nuova password'].map((t, i) => [t, el('input', { type: 'password', id: 'c' + i, autocomplete: i ? 'new-password' : 'current-password' })]);
+  const f = ['Password attuale', 'Nuova password (almeno 12 caratteri)', 'Ripeti la nuova password'].map((t, i) => [t, secret('c' + i)]);
   show(el('h1', {}, 'Cambia password'), el('div', { className: 'card' }, ...f.flatMap(([t, i]) => [el('label', { htmlFor: i.id }, t), i]), btn('Cambia', async () => {
     const [o, n, r] = f.map(x => x[1].value);
     if (n.length < 12) throw new Error('La password deve avere almeno 12 caratteri'); if (n !== r) throw new Error('Le due password nuove sono diverse');
@@ -254,7 +261,17 @@ let hid = 0; document.addEventListener('visibilitychange', () => {
   if (document.hidden) hid = Date.now(); else if (unlocked && !busy && hid && Date.now() - hid > 120000) location.reload();
 });
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('sw.js').catch(() => { });
+  /* una versione nuova parte solo quando lo decide chi usa l'app, o alla prossima apertura */
+  let applying = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => applying && location.reload());
+  const offer = w => {
+    if (!w || !navigator.serviceWorker.controller || document.getElementById('upd')) return;
+    document.body.append(el('div', { id: 'upd' }, btn('Aggiornamento pronto: applica', () => { if (busy) throw new Error('Aspetta la fine del trasferimento'); applying = true; w.postMessage('attiva'); }, 'main')));
+  };
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    offer(reg.waiting);
+    reg.addEventListener('updatefound', () => { const w = reg.installing; w?.addEventListener('statechange', () => w.state === 'installed' && offer(w)); });
+  }).catch(() => { });
   navigator.serviceWorker.addEventListener('message', async e => {
     const { op, id, start, end } = e.data, port = e.ports[0]; if (op !== 'range') return;
     try {

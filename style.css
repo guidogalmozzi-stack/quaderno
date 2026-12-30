@@ -12,6 +12,8 @@ button{display:block;width:100%;min-height:48px;margin:10px 0;padding:10px 16px;
 button.main{background:var(--acc);border-color:var(--acc);color:var(--bg)}button.del{color:var(--bad)}
 button:disabled{opacity:.5}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
 input[type=password],input[type=text],textarea{display:block;width:100%;min-height:48px;margin:4px 0 12px;padding:10px 12px;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:10px}
+.sec{-webkit-text-security:disc}
+#upd{position:sticky;bottom:0;max-width:34rem;margin:auto;padding:0 18px calc(env(safe-area-inset-bottom) + 8px)}
 textarea{font-size:.8rem;min-height:80px;word-break:break-all}
 input[type=file]{display:none}
 ul{list-style:none;padding:0;margin:0}li{border-top:1px solid var(--line)}li:first-child{border:0}
