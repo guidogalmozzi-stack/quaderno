@@ -173,7 +173,7 @@ function screen(...k) { const y = scrollY; $app.replaceChildren(...k.filter(Bool
 /* --- schermate --- */
 async function home() {
   S.list = (await call('list')).filter(f => f.done).sort((a, b) => (b.mtime || 0) - (a.mtime || 0) || a.name.localeCompare(b.name, 'it', { numeric: true }));
-  S.albums = await call('albums'); S.prot = await protection(false);
+  S.albums = await call('albums'); S.tries = await call('tries'); S.prot = await protection(false);
   if (S.album && !S.albums.some(a => a.id === S.album)) S.album = null;
   await render(true); thumbLoop();
 }
@@ -189,7 +189,7 @@ function library() {
   const y = screen(head(S.adding ? 'Scegli gli elementi' : 'Libreria', list, S.adding ? null : btn('Aggiungi', async () => {
     const r = await sheet('Aggiungi', [{ t: 'Da questo iPhone', v: 'pick', c: 'main' }, { t: 'Ricevi da Mac o da un altro iPhone', v: 'recv' }]);
     if (r === 'pick') pick.click(); if (r === 'recv') receiveScreen();
-  }, 'small main')), pick, S.prot ? null : p('NON protetti dalla pulizia automatica: vedi Impostazioni', 'bad'), chips, el('p', { id: 'prep', className: 'mute' }),
+  }, 'small main')), pick, S.adding || !newTries() ? null : btn(nf.format(newTries()) + (newTries() === 1 ? ' tentativo' : ' tentativi') + ' con password sbagliata: guarda', triesScreen, 'del'), S.prot ? null : p('NON protetti dalla pulizia automatica: vedi Impostazioni', 'bad'), chips, el('p', { id: 'prep', className: 'mute' }),
     list.length ? current : p(S.list.length ? 'Nessun elemento di questo tipo.' : 'Ancora vuota. Tocca «Aggiungi» per iniziare.', 'mute'));
   current.paint(); return y;
 }
@@ -225,7 +225,7 @@ async function settings() {
       S.prot ? null : btn('Chiedi la protezione', async () => { await protection(true); await home(); })),
     btn('Ricevi da Mac o da un altro iPhone', receiveScreen),
     S.list.length ? btn('Invia tutto a un altro iPhone', () => sendScreen(S.list.map(f => ({ ...f, read: i => call('readChunk', [f.id, i]) })), home, null, S.albums.map(a => ({ name: a.name, keys: a.items.map(i => byId(i)?.key).filter(Boolean) })))) : null,
-    btn('Cambia password', pwScreen), btn('Chiudi il quaderno', () => location.reload()), btn('Distruggi tutto', wipeScreen, 'del'), p('Versione ' + VERSION, 'mute'));
+    btn('Password sbagliate' + (S.tries.list.length ? ': ' + nf.format(S.tries.list.length) : ''), triesScreen), btn('Cambia password', pwScreen), btn('Chiudi il quaderno', () => location.reload()), btn('Distruggi tutto', wipeScreen, 'del'), p('Versione ' + VERSION, 'mute'));
   bar(); return y;
 }
 

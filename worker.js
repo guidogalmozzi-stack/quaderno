@@ -122,6 +122,32 @@ async function storeAlbums() {
   await writeSmall(n, await seal('album', 'a', te.encode(JSON.stringify({ seq, albums }))));
   albumSlot = { n, seq };
 }
+/* tentativi con password sbagliata: ad app chiusa si puo' solo scrivere (chiave pubblica in 'gp'),
+   per leggerli serve la chiave privata 'gk', cifrata come tutto il resto */
+const EC = { name: 'ECDH', namedCurve: 'P-256' };
+let guardKey = null;
+async function guardRead() { try { return JSON.parse(td.decode(await readSmall('gp'))); } catch { return null; } }
+async function guardWrite(g) { await writeSmall('gp', te.encode(JSON.stringify(g))); }
+async function guardOpen() {
+  let jwk = null; const sealed = await readSmall('gk');
+  if (sealed) try { jwk = JSON.parse(td.decode(await unseal('guard', 'k', sealed))); } catch { /* rovinata: se ne crea una nuova */ }
+  if (!jwk) {
+    jwk = await crypto.subtle.exportKey('jwk', (await crypto.subtle.generateKey(EC, true, ['deriveBits'])).privateKey);
+    await writeSmall('gk', await seal('guard', 'k', te.encode(JSON.stringify(jwk))));
+  }
+  guardKey = await crypto.subtle.importKey('jwk', jwk, EC, false, ['deriveBits']);
+  const g = await guardRead();
+  if (!g || g.x !== jwk.x || g.y !== jwk.y) await guardWrite({ x: jwk.x, y: jwk.y, photo: !!g?.photo });
+}
+async function boxKey(priv, pub, name, salt) {
+  const k = await crypto.subtle.importKey('raw', await crypto.subtle.deriveBits({ name: 'ECDH', public: pub }, priv, 256), 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt, info: te.encode('tentativo|' + name) }, k, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function boxOpen(name) {
+  const b = await readSmall(name), eph = b.subarray(0, 65);
+  const k = await boxKey(guardKey, await crypto.subtle.importKey('raw', eph, EC, false, []), name, eph);
+  return crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.subarray(65, 77) }, k, b.subarray(77));   // 8 byte data + jpeg
+}
 async function handle(id) {
   if (!open.has(id)) {
     if (open.size >= 4) closeOne(open.keys().next().value);
@@ -160,7 +186,7 @@ const ops = {
     if ((await usage()).entries) throw new Error('Ci sono ancora dati vecchi: distruggili prima');
     const raw = rnd(32);
     await writeHeader(raw, pw, null);
-    await useMaster(raw);
+    await useMaster(raw); await guardOpen().catch(() => { });
   },
   async unlock(pw) {
     const hs = await headers();
@@ -170,7 +196,9 @@ const ops = {
     for (const h of hs) { try { raw = await unwrap(h, pw); used = h; break; } catch (e) { if (h === hs.at(-1)) throw e; } }
     for (const h of hs) if (h !== used) await rm(h.n);
     await useMaster(raw);
-    return { unreadable: await load() };
+    const unreadable = await load();
+    await guardOpen().catch(() => { });      // il registro non deve mai impedire di aprire i dati
+    return { unreadable };
   },
   async changePw(oldPw, newPw) {
     const h = (await headers())[0];
@@ -178,7 +206,7 @@ const ops = {
   },
   async wipe() {
     for (const id of [...open.keys()]) closeOne(id);
-    master = null; keys.clear(); files.clear(); albums = []; albumSlot = null;
+    master = null; keys.clear(); files.clear(); albums = []; albumSlot = null; guardKey = null;
     await rm('h0'); await rm('h1');           // senza questi, il resto e' gia' illeggibile
     const names = [];
     for await (const [n] of (await root()).entries()) names.push(n);
@@ -186,6 +214,30 @@ const ops = {
     return usage();
   },
   usage,
+  /* registra un tentativo; con lo stesso nome aggiunge poi la foto */
+  async intrude(name, time, jpg) {
+    const g = await guardRead(); if (!g) return null;
+    name ||= 'x' + hex(rnd(16));
+    const e = await crypto.subtle.generateKey(EC, true, ['deriveBits']), eph = new Uint8Array(await crypto.subtle.exportKey('raw', e.publicKey));
+    const k = await boxKey(e.privateKey, await crypto.subtle.importKey('jwk', { kty: 'EC', crv: 'P-256', x: g.x, y: g.y }, EC, false, []), name, eph);
+    const data = new Uint8Array(8 + (jpg ? jpg.byteLength : 0)), iv = rnd(12); new DataView(data.buffer).setFloat64(0, time); if (jpg) data.set(new Uint8Array(jpg), 8);
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, k, data)), out = new Uint8Array(77 + ct.length);
+    out.set(eph); out.set(iv, 65); out.set(ct, 77); await writeSmall(name, out);
+    return { name, photo: g.photo };
+  },
+  async tries() {
+    const list = []; let seen = 0;
+    if (!guardKey) return { list, seen, photo: false };
+    for await (const [n] of (await root()).entries()) if (/^x[0-9a-f]{32}$/.test(n)) {
+      try { const b = await boxOpen(n); list.push({ name: n, time: new DataView(b).getFloat64(0), photo: b.byteLength > 8 }); } catch { list.push({ name: n, time: 0, photo: false }); }
+    }
+    const s = await readSmall('gs'); if (s) try { seen = +td.decode(await unseal('guard', 's', s)); } catch { }
+    return { list: list.sort((a, b) => b.time - a.time), seen, photo: !!(await guardRead())?.photo };
+  },
+  async tryPhoto(n) { return (await boxOpen(n)).slice(8); },
+  async triesSeen(t) { await writeSmall('gs', await seal('guard', 's', te.encode(String(t)))); },
+  async triesDel(names) { for (const n of names) if (/^x[0-9a-f]{32}$/.test(n)) await rm(n); },
+  async triesPhoto(on) { if (!master) throw new Error('Quaderno chiuso'); const g = await guardRead(); if (!g) throw new Error('Registro non disponibile'); await guardWrite({ ...g, photo: !!on }); },
   list() { return [...files.values()]; },
   readChunk,
   async del(ids) {

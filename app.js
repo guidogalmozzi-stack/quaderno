@@ -2,7 +2,7 @@
 const $app = document.getElementById('app');
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
-const VERSION = 4;
+const VERSION = 5;
 let busy = false, unlocked = false;
 
 /* --- utilita' --- */
@@ -122,7 +122,7 @@ async function gate() {
 }
 function lockScreen(s) {
   const a = secret('k0');
-  const go = async () => { const pw = a.value; a.value = ''; const r = await call('unlock', [pw]); unlocked = true; await protection(true); await home(); if (r.unreadable) note(`${files(r.unreadable)} non si può leggere. Non ho cancellato nulla.`); };
+  const go = async () => { const pw = a.value; a.value = ''; const r = await call('unlock', [pw]).catch(e => { if (e.message === 'Password sbagliata') wrongPassword(); throw e; }); unlocked = true; await protection(true); await home(); if (r.unreadable) note(`${files(r.unreadable)} non si può leggere. Non ho cancellato nulla.`); };
   show(el('h1', {}, 'Quaderno chiuso'), el('div', { className: 'card' }, el('label', { htmlFor: 'k0' }, 'Password'), a, btn('Apri', go, 'main')),
     p('Occupa ' + gb(s.disk) + '.', 'mute'), btn('Distruggi tutto', wipeScreen, 'del'));
   a.addEventListener('keydown', e => e.key === 'Enter' && go().catch(x => note(x.message)));
