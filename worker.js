@@ -1,0 +1,229 @@
+'use strict';
+/* Tutto cio' che tocca il disco passa da qui.
+   AES-256-GCM a blocchi da 1 MiB, una chiave diversa per ogni file (HKDF),
+   chiave principale casuale protetta dalla password (PBKDF2-SHA256). */
+const CH = 1048576, REC = CH + 28, ITER = 1000000;
+const te = new TextEncoder(), td = new TextDecoder();
+let master = null, dir = null;
+const files = new Map();   // id -> {id,key,name,size,type,mtime,done,chain}
+const open = new Map();    // id -> sync handle
+const rnd = n => crypto.getRandomValues(new Uint8Array(n));
+const hex = b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+const b64 = b => btoa(String.fromCharCode(...new Uint8Array(b)));
+const unb = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+const chunks = size => Math.ceil(size / CH);
+
+async function root() {
+  return dir ||= await (await navigator.storage.getDirectory()).getDirectoryHandle('quaderno', { create: true });
+}
+async function readSmall(name) {
+  try { return new Uint8Array(await (await (await (await root()).getFileHandle(name)).getFile()).arrayBuffer()); }
+  catch (e) { if (e.name === 'NotFoundError') return null; throw e; }
+}
+async function writeSmall(name, bytes) {
+  const h = await (await (await root()).getFileHandle(name, { create: true })).createSyncAccessHandle();
+  try {
+    h.truncate(0);
+    if (h.write(bytes, { at: 0 }) !== bytes.length) throw new DOMException('Spazio esaurito', 'QuotaExceededError');
+    h.flush();
+  } finally { h.close(); }
+}
+async function rm(name) {
+  try { await (await root()).removeEntry(name); } catch (e) { if (e.name !== 'NotFoundError') throw e; }
+}
+
+/* --- password --- */
+async function headers() {
+  const out = [];
+  for (const n of ['h0', 'h1']) {
+    const b = await readSmall(n);
+    if (!b) continue;
+    try { const j = JSON.parse(td.decode(b)); if (j.v === 1 && j.wrap) out.push({ n, ...j }); } catch { /* scrittura interrotta */ }
+  }
+  return out.sort((a, b) => b.seq - a.seq);
+}
+async function kek(pw, salt, iter) {
+  const k = await crypto.subtle.importKey('raw', te.encode(pw.normalize('NFC')), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: iter }, k, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function writeHeader(raw, pw, prev) {
+  const salt = rnd(16), iv = rnd(12);
+  const wrap = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await kek(pw, salt, ITER), raw);
+  const n = prev && prev.n === 'h0' ? 'h1' : 'h0';
+  await writeSmall(n, te.encode(JSON.stringify({ v: 1, seq: prev ? prev.seq + 1 : 1, iter: ITER, salt: b64(salt), iv: b64(iv), wrap: b64(wrap) })));
+  const back = (await headers()).find(h => h.n === n);
+  if (hex(await unwrap(back, pw)) !== hex(raw)) throw new Error('Verifica della password non riuscita');
+  if (prev) await rm(prev.n);
+}
+async function unwrap(h, pw) {
+  try {
+    return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb(h.iv) }, await kek(pw, unb(h.salt), h.iter), unb(h.wrap)));
+  } catch { throw new Error('Password sbagliata'); }
+}
+async function useMaster(raw) {
+  master = await crypto.subtle.importKey('raw', raw, 'HKDF', false, ['deriveKey']);
+  raw.fill(0);
+}
+const keys = new Map();
+async function fileKey(id) {
+  if (!keys.has(id)) {
+    if (!master) throw new Error('Quaderno chiuso');
+    if (keys.size > 200) keys.clear();
+    keys.set(id, await crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: te.encode(id), info: te.encode('file') }, master, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']));
+  }
+  return keys.get(id);
+}
+async function seal(id, label, data) {
+  const iv = rnd(12), out = new Uint8Array(data.byteLength + 28);
+  out.set(iv);
+  out.set(new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: te.encode(id + '|' + label) }, await fileKey(id), data)), 12);
+  return out;
+}
+async function unseal(id, label, rec) {
+  return crypto.subtle.decrypt({ name: 'AES-GCM', iv: rec.subarray(0, 12), additionalData: te.encode(id + '|' + label) }, await fileKey(id), rec.subarray(12));
+}
+
+/* --- file --- */
+async function load() {
+  files.clear();
+  const names = [];
+  for await (const [n] of (await root()).entries()) names.push(n);
+  const has = new Set(names);
+  let unreadable = 0;
+  for (const n of names) if (n.endsWith('.m')) {
+    const id = n.slice(0, -2);
+    try {
+      const m = JSON.parse(td.decode(await unseal(id, 'm', await readSmall(n))));
+      const f = { id, ...m, done: false, chain: null };
+      if (has.has(id + '.d')) {
+        try { f.chain = td.decode(await unseal(id, 'd', await readSmall(id + '.d'))); f.done = true; } catch { /* resta incompleto */ }
+      }
+      files.set(id, f);
+    } catch { unreadable++; }
+  }
+  return unreadable;
+}
+async function handle(id) {
+  if (!open.has(id)) {
+    if (open.size >= 4) closeOne(open.keys().next().value);
+    open.set(id, await (await (await root()).getFileHandle(id + '.b', { create: true })).createSyncAccessHandle());
+  }
+  return open.get(id);
+}
+function closeOne(id) { const h = open.get(id); if (h) { open.delete(id); h.flush(); h.close(); } }
+function need(id) { const f = files.get(id); if (!f) throw new Error('File non trovato'); return f; }
+async function readChunk(id, i) {
+  const f = need(id), len = Math.min(CH, f.size - i * CH) + 28, rec = new Uint8Array(len);
+  if ((await handle(id)).read(rec, { at: i * REC }) !== len) throw new Error('Blocco mancante');
+  return unseal(id, i, rec);
+}
+async function usage() {
+  let disk = 0, n = 0;
+  for await (const [, h] of (await root()).entries()) { disk += (await h.getFile()).size; n++; }
+  let content = 0, done = 0;
+  for (const f of files.values()) if (f.done) { content += f.size; done++; }
+  const est = await navigator.storage.estimate().catch(() => ({}));
+  return { disk, content, done, partial: files.size - done, quota: est.quota || 0, entries: n };
+}
+async function chainOf(id) {
+  let c = new Uint8Array(32);
+  for (let i = 0; i < chunks(need(id).size); i++) c = await step(c, await readChunk(id, i));
+  return hex(c);
+}
+async function step(c, data) {
+  const j = new Uint8Array(64); j.set(c); j.set(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), 32);
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', j));
+}
+
+const ops = {
+  async status() { const u = await usage(); return { exists: (await headers()).length > 0, leftovers: u.entries, disk: u.disk }; },
+  async create(pw) {
+    if ((await usage()).entries) throw new Error('Ci sono ancora dati vecchi: distruggili prima');
+    const raw = rnd(32);
+    await writeHeader(raw, pw, null);
+    await useMaster(raw);
+  },
+  async unlock(pw) {
+    const hs = await headers();
+    if (!hs.length) throw new Error('Nessun quaderno');
+    // due intestazioni solo se un cambio password e' stato interrotto: vale quella che si apre
+    let raw, used;
+    for (const h of hs) { try { raw = await unwrap(h, pw); used = h; break; } catch (e) { if (h === hs.at(-1)) throw e; } }
+    for (const h of hs) if (h !== used) await rm(h.n);
+    await useMaster(raw);
+    return { unreadable: await load() };
+  },
+  async changePw(oldPw, newPw) {
+    const h = (await headers())[0];
+    await writeHeader(await unwrap(h, oldPw), newPw, h);
+  },
+  async wipe() {
+    for (const id of [...open.keys()]) closeOne(id);
+    master = null; keys.clear(); files.clear();
+    await rm('h0'); await rm('h1');           // senza questi, il resto e' gia' illeggibile
+    const names = [];
+    for await (const [n] of (await root()).entries()) names.push(n);
+    for (const n of names) await rm(n);
+    return usage();
+  },
+  usage,
+  list() { return [...files.values()]; },
+  readChunk,
+  async del(id) {
+    closeOne(id);
+    await rm(id + '.d'); await rm(id + '.b'); await rm(id + '.m');
+    files.delete(id); keys.delete(id);
+  },
+  /* ricezione: stessa strada per file scelti sul telefono e per quelli in arrivo */
+  async begin(it) {
+    let f = [...files.values()].find(x => x.key === it.key);
+    if (!f) {
+      f = { id: hex(rnd(16)), key: it.key, name: it.name, size: it.size, type: it.type, mtime: it.mtime };
+      const { id, ...m } = f;
+      await writeSmall(id + '.m', await seal(id, 'm', te.encode(JSON.stringify(m))));
+      f.done = false; f.chain = null;
+      files.set(id, f);
+    }
+    if (f.size !== it.size) throw new Error('Dimensione diversa');
+    if (f.done) return { id: f.id, have: chunks(f.size), done: true };
+    const h = await handle(f.id);
+    let have = Math.min(chunks(f.size), Math.ceil(h.getSize() / REC));
+    while (have > 0) { try { await readChunk(f.id, have - 1); break; } catch { have--; } }
+    h.truncate(have ? Math.min(have * REC, f.size + have * 28) : 0);
+    return { id: f.id, have, done: false };
+  },
+  async put(id, i, buf) {
+    const f = need(id);
+    if (f.done) throw new Error('File gia\' completo');
+    if (buf.byteLength !== Math.min(CH, f.size - i * CH)) throw new Error('Blocco di misura sbagliata');
+    const rec = await seal(id, i, buf), h = await handle(id);
+    if (h.write(rec, { at: i * REC }) !== rec.length) throw new DOMException('Spazio esaurito', 'QuotaExceededError');
+    if (i % 8 === 7) h.flush();
+  },
+  /* rilegge dal disco, decifra e confronta con l'impronta dell'originale */
+  async finish(id, chain) {
+    const f = need(id);
+    if (f.done) return f.chain === chain ? 'ok' : 'conflict';
+    let mine = null;
+    closeOne(id);
+    try { mine = await chainOf(id); } catch { /* blocco mancante o rovinato */ }
+    if (mine !== chain) { (await handle(id)).truncate(0); return 'bad'; }
+    closeOne(id);
+    await writeSmall(id + '.d', await seal(id, 'd', te.encode(chain)));
+    f.done = true; f.chain = chain;
+    return 'ok';
+  },
+};
+let q = Promise.resolve();
+onmessage = e => {
+  const { id, op, args } = e.data;
+  q = q.then(async () => {
+    try {
+      const r = await ops[op](...args);
+      postMessage({ id, r }, r instanceof ArrayBuffer ? [r] : []);
+    } catch (x) {
+      if (x.name === 'QuotaExceededError') x = new Error('Spazio esaurito: non ho cancellato nulla');
+      postMessage({ id, err: x.message || String(x) });
+    }
+  });
+};

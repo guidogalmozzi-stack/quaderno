@@ -1,0 +1,21 @@
+:root{color-scheme:light dark;--bg:#f4f5f3;--card:#fff;--ink:#1b2420;--mute:#5d6a64;--line:#d9dedb;--acc:#17614a;--bad:#a3271f;--ok:#17614a}
+@media(prefers-color-scheme:dark){:root{--bg:#121614;--card:#1c2220;--ink:#e9eeeb;--mute:#9baaa3;--line:#323b37;--acc:#57b795;--bad:#ff8a80;--ok:#57b795}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.45 -apple-system,system-ui,sans-serif}
+main{max-width:34rem;margin:auto;padding:calc(env(safe-area-inset-top) + 20px) 18px calc(env(safe-area-inset-bottom) + 32px)}
+h1{font-size:1.6rem;margin:0 0 .6rem}h2{font-size:1.1rem;margin:1.6rem 0 .5rem}
+p{margin:.5rem 0}.mute{color:var(--mute);font-size:.92rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:12px 0}
+.big{font-size:2rem;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.15}
+.ok{color:var(--ok);font-weight:600}.bad{color:var(--bad);font-weight:600}
+button{display:block;width:100%;min-height:48px;margin:10px 0;padding:10px 16px;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--ink);font:inherit;font-weight:600;cursor:pointer}
+button.main{background:var(--acc);border-color:var(--acc);color:var(--bg)}button.del{color:var(--bad)}
+button:disabled{opacity:.5}button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+input[type=password],input[type=text],textarea{display:block;width:100%;min-height:48px;margin:4px 0 12px;padding:10px 12px;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:10px}
+textarea{font-size:.8rem;min-height:80px;word-break:break-all}
+input[type=file]{display:none}
+ul{list-style:none;padding:0;margin:0}li{border-top:1px solid var(--line)}li:first-child{border:0}
+li button{border:0;margin:0;padding:12px 0;text-align:left;font-weight:400;background:none;overflow-wrap:anywhere}
+.qr{background:#fff;padding:14px;border-radius:12px;margin:12px auto;max-width:340px}.qr canvas{display:block;width:100%;image-rendering:pixelated}
+video,img.full{width:100%;border-radius:12px;background:#000;max-height:65vh;object-fit:contain}
+progress{width:100%;height:14px;accent-color:var(--acc)}
