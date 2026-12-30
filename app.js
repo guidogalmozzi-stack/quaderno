@@ -2,7 +2,7 @@
 const $app = document.getElementById('app');
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
-const VERSION = 2;
+const VERSION = 3;
 let busy = false, unlocked = false;
 
 /* --- utilita' --- */
@@ -208,29 +208,34 @@ function scan(cam, title, onCode) {
   return el('div', { className: 'card' }, el('h2', {}, title), cam ? v : p('Fotocamera non disponibile: incolla il codice.', 'mute'), el('details', { open: !cam }, el('summary', {}, 'Incolla il codice'), t, btn('Usa questo codice', () => { last = ''; return use(t.value); })));
 }
 const stopCam = c => c?.getTracks().forEach(t => t.stop());
+/* Un iPhone che fa da hotspot non mostra a Safari l'indirizzo di quella rete (172.20.10.x): il collegamento non regge. */
+const HOTSPOT = 'Il Mac è collegato all’hotspot dell’iPhone. Così il collegamento diretto cade: collega tutti e due allo stesso Wi-Fi, per esempio quello di casa, e riprova.';
+const WIFI = 'Controlla che siano sullo stesso Wi-Fi e che nessuno dei due usi l’hotspot dell’altro.';
+const viaHotspot = code => /(^|[ ,])172\.20\.10\./.test(code || '');
 async function sendScreen(items, back, extra) {
-  const cam = await camera(), L = await Link.offer(); let shut = false;
+  const cam = await camera(), L = await Link.offer(); let shut = false, hot = viaHotspot(L.code);
   const quit = () => { shut = true; stopCam(cam); L.pc.close(); return back(); };
-  show(el('h1', {}, 'Invia ' + files(items.length)), p('Sull’altro dispositivo apri Quaderno e scegli «Ricevi». Devono essere sullo stesso Wi-Fi.'),
+  show(el('h1', {}, 'Invia ' + files(items.length)), viaHotspot(L.code) ? p(HOTSPOT, 'bad') : p('Sull’altro dispositivo apri Quaderno e scegli «Ricevi». Devono essere sullo stesso Wi-Fi, non sull’hotspot di uno dei due.'),
     el('div', { className: 'card' }, el('h2', {}, '1. Fai inquadrare questo codice'), qr(L.code)),
-    scan(cam, '2. Inquadra il codice dell’altro dispositivo', async c => { await L.accept(c); run(); }), btn('Annulla', quit));
+    scan(cam, '2. Inquadra il codice dell’altro dispositivo', async c => { await L.accept(c); hot ||= viaHotspot(c); run(); }), btn('Annulla', quit));
   async function run() {
-    const pc = progressCard('Invio cifrato in corso'); show(pc.node, p('Tieni aperti e accesi entrambi i dispositivi.', 'mute'), btn('Interrompi', () => L.pc.close()));
+    const pc = progressCard('Invio cifrato in corso'); show(el('h1', {}, 'Mi collego…'), p('Può servire qualche secondo.', 'mute'), btn('Annulla', quit));
     let w;
     try {
       const dc = await L.dc; w = Link.wire(L.pc, dc); await Link.opened(L.pc, dc); stopCam(cam);
+      show(pc.node, p('Tieni aperti e accesi entrambi i dispositivi.', 'mute'), btn('Interrompi', () => L.pc.close()));
       const r = await working(() => Link.sendAll(w, items, pc.set)); w.die('fine');
       resultScreen(r, 'inviati', back, extra);
     } catch (e) {
       stopCam(cam); L.pc.close(); if (shut) return;
-      show(el('h1', {}, 'Interrotto'), p(e.message, 'bad'), p('Non è stato cancellato nulla. Ricollegandoti riprende da dove era arrivato.'), btn('Ricollega e riprendi', () => sendScreen(items, back, extra), 'main'), btn('Esci', back));
+      show(el('h1', {}, 'Interrotto'), p(hot ? HOTSPOT : e.message, 'bad'), hot ? null : p(WIFI, 'mute'), p('Non è stato cancellato nulla. Ricollegandoti riprende da dove era arrivato.'), btn('Ricollega e riprendi', () => sendScreen(items, back, extra), 'main'), btn('Esci', back));
     }
   }
 }
 async function receiveScreen() {
-  const cam = await camera(); let L = null;
+  const cam = await camera(); let L = null, hot = false;
   const quit = () => { stopCam(cam); L?.pc.close(); return home(); };
-  show(el('h1', {}, 'Ricevi'), p('Sul Mac o sull’altro iPhone scegli «Invia», poi inquadra il codice che compare.'), scan(cam, '1. Inquadra il codice', async c => { L = await Link.answer(c); run(); }), btn('Annulla', quit));
+  show(el('h1', {}, 'Ricevi'), p('Sul Mac o sull’altro iPhone scegli «Invia», poi inquadra il codice che compare.'), scan(cam, '1. Inquadra il codice', async c => { L = await Link.answer(c); hot = viaHotspot(c) || viaHotspot(L.code); run(); }), btn('Annulla', quit));
   async function run() {
     show(el('h1', {}, 'Ricevi'), el('div', { className: 'card' }, el('h2', {}, '2. Fai inquadrare questo codice'), qr(L.code)), btn('Annulla', quit));
     let w;
@@ -241,7 +246,7 @@ async function receiveScreen() {
       const r = await working(() => Link.receiveAll(w, sink, pc.set)); resultScreen(r, 'ricevuti', home);
     } catch (e) {
       stopCam(cam); L.pc.close();
-      show(el('h1', {}, 'Interrotto'), p(e.message, 'bad'), p('Quello che è arrivato resta qui. Ricollegandoti riprende da dove era arrivato.'), btn('Ricollega e riprendi', receiveScreen, 'main'), btn('Esci', home));
+      show(el('h1', {}, 'Interrotto'), p(hot ? HOTSPOT : e.message, 'bad'), hot ? null : p(WIFI, 'mute'), p('Quello che è arrivato resta qui. Ricollegandoti riprende da dove era arrivato.'), btn('Ricollega e riprendi', receiveScreen, 'main'), btn('Esci', home));
     }
   }
 }
