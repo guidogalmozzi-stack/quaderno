@@ -2,8 +2,8 @@
 const $app = document.getElementById('app');
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
-const VERSION = 5;
-let busy = false, unlocked = false;
+const VERSION = 6;
+let busy = false, unlocked = false, hold = false, owed = false, away = false, locking = false;
 
 /* --- utilita' --- */
 function el(tag, attrs = {}, ...kids) {
@@ -113,17 +113,24 @@ async function gate() {
   const a = secret('k1'), b = secret('k2');
   show(el('h1', {}, 'Crea il quaderno'), 
     el('div', { className: 'card' }, el('label', { htmlFor: 'k1' }, 'Password (almeno 12 caratteri)'), a, el('label', { htmlFor: 'k2' }, 'Ripeti la password'), b,
-      p('Se la dimentichi, i dati sono persi. Non esiste un recupero.', 'mute'),
+      p('Se la dimentichi, i dati sono persi. Non esiste un recupero. Dopo 10 password sbagliate di fila si cancella tutto.', 'mute'),
       btn('Crea', async () => {
         if (a.value.length < 12) throw new Error('La password deve avere almeno 12 caratteri');
         if (a.value !== b.value) throw new Error('Le due password sono diverse');
-        await call('create', [a.value]); unlocked = true; await protection(true); await home();
+        away = false; await call('create', [a.value]); unlocked = true; if (away) return lock(); await protection(true); await home();
       }, 'main')));
 }
 function lockScreen(s) {
   const a = secret('k0');
-  const go = async () => { const pw = a.value; a.value = ''; const r = await call('unlock', [pw]).catch(e => { if (e.message === 'Password sbagliata') wrongPassword(); throw e; }); unlocked = true; await protection(true); await home(); if (r.unreadable) note(`${files(r.unreadable)} non si può leggere. Non ho cancellato nulla.`); };
-  show(el('h1', {}, 'Quaderno chiuso'), el('div', { className: 'card' }, el('label', { htmlFor: 'k0' }, 'Password'), a, btn('Apri', go, 'main')),
+  const warn = p('', 'bad'), left = n => { warn.hidden = n >= 10; warn.textContent = n === 1 ? 'Ultimo tentativo: se sbagli ancora, si cancella tutto per sempre.' : `Tentativi rimasti: ${n} di 10. Poi si cancella tutto per sempre.`; }; left(s.left);
+  const go = async () => {
+    const pw = a.value; if (!pw) throw new Error('Scrivi la password');
+    a.value = ''; away = false; const r = await call('unlock', [pw]);
+    if (r.wiped) return show(el('h1', {}, 'Tutto distrutto'), p('La password è stata sbagliata 10 volte di fila. Tutti i dati sono stati cancellati per sempre.'), btn('Ricomincia', () => location.reload()));
+    if (r.wrong) { left(r.left); wrongPassword(); throw new Error('Password sbagliata'); }
+    unlocked = true; if (away) return lock();       // uscito mentre si apriva
+    await protection(true); await home(); if (r.unreadable) note(`${files(r.unreadable)} non si può leggere. Non ho cancellato nulla.`); };
+  show(el('h1', {}, 'Quaderno chiuso'), el('div', { className: 'card' }, el('label', { htmlFor: 'k0' }, 'Password'), a, warn, btn('Apri', go, 'main')),
     p('Occupa ' + gb(s.disk) + '.', 'mute'), btn('Distruggi tutto', wipeScreen, 'del'));
   a.addEventListener('keydown', e => e.key === 'Enter' && go().catch(x => note(x.message)));
 }
@@ -139,7 +146,7 @@ function wipeScreen() {
 async function addFiles(list) {
   if (!list.length) return;
   const pc = progressCard('Cifro e controllo i file'); show(pc.node, p('Tieni aperta questa schermata.', 'mute'));
-  try { const { items } = await fromFiles(list); resultScreen(await working(() => ingest(items, pc.set)), 'copiati', home); }
+  try { resultScreen(await working(async () => ingest((await fromFiles(list)).items, pc.set)), 'copiati', home); }
   catch (e) { await home(); note(e.message + '. Per continuare, scegli di nuovo gli stessi file.'); }
 }
 function resultScreen(r, verb, back, extra) {
@@ -179,6 +186,7 @@ const HOTSPOT = 'Il Mac è collegato all’hotspot dell’iPhone. Così il colle
 const WIFI = 'Controlla che siano sullo stesso Wi-Fi e che nessuno dei due usi l’hotspot dell’altro.';
 const viaHotspot = code => /(^|[ ,])172\.20\.10\./.test(code || '');
 async function sendScreen(items, back, extra, albums) {
+  if (owed) return lock();
   const cam = await camera(), L = await Link.offer(); let shut = false, hot = viaHotspot(L.code);
   const quit = () => { shut = true; stopCam(cam); L.pc.close(); return back(); };
   show(el('h1', {}, 'Invia ' + files(items.length)), viaHotspot(L.code) ? p(HOTSPOT, 'bad') : p('Sull’altro dispositivo apri Quaderno e scegli «Ricevi». Devono essere sullo stesso Wi-Fi, non sull’hotspot di uno dei due.'),
@@ -199,6 +207,7 @@ async function sendScreen(items, back, extra, albums) {
   }
 }
 async function receiveScreen() {
+  if (owed) return lock();
   const cam = await camera(); let L = null, hot = false;
   const quit = () => { stopCam(cam); L?.pc.close(); return home(); };
   show(el('h1', {}, 'Ricevi'), p('Sul Mac o sull’altro iPhone scegli «Invia», poi inquadra il codice che compare.'), scan(cam, '1. Inquadra il codice', async c => { L = await Link.answer(c); hot = viaHotspot(c) || viaHotspot(L.code); run(); }), btn('Annulla', quit));
@@ -228,9 +237,22 @@ function macHome() {
 
 /* --- avvio --- */
 addEventListener('beforeunload', e => { if (busy) e.preventDefault(); });
+/* Blocco immediato quando si esce. Un'attivita' in corso finisce, poi si blocca (owed).
+   hold: e' aperta una finestra dell'iPhone (scelta foto, condivisione), che non e' un'uscita. */
+async function lock() {
+  if (locking) return; locking = true; unlocked = false;
+  document.documentElement.classList.add('cover');
+  for (const m of document.querySelectorAll('video,audio')) m.pause();
+  await Promise.race([call('shut').catch(() => { }), new Promise(r => setTimeout(r, 1500))]);
+  location.reload();
+}
 let hid = 0; document.addEventListener('visibilitychange', () => {
-  if (document.hidden) hid = Date.now(); else if (unlocked && !busy && hid && Date.now() - hid > 120000) location.reload();
+  if (document.hidden) away = true;
+  if (!unlocked) return;
+  if (document.hidden) { hid = Date.now(); if (busy) owed = true; else if (!hold) lock(); }
+  else if (hold && !busy && hid && Date.now() - hid > 120000) lock();
 });
+addEventListener('pointerdown', () => { hold = false; }, true);      // si tocca di nuovo l'app: quella finestra e' chiusa
 if ('serviceWorker' in navigator) {
   /* una versione nuova parte solo quando lo decide chi usa l'app, o alla prossima apertura */
   let applying = false;

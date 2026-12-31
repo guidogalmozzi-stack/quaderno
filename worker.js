@@ -57,9 +57,19 @@ async function writeHeader(raw, pw, prev) {
   if (prev) await rm(prev.n);
 }
 async function unwrap(h, pw) {
-  try {
-    return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb(h.iv) }, await kek(pw, unb(h.salt), h.iter), unb(h.wrap)));
-  } catch { throw new Error('Password sbagliata'); }
+  // solo la decifratura respinta vuol dire password sbagliata: ogni altro errore non deve contare come tentativo
+  const iv = unb(h.iv), salt = unb(h.salt), wrap = unb(h.wrap);
+  if (iv.length !== 12 || salt.length !== 16 || wrap.length !== 48) throw new Error('Dati della password rovinati');
+  const k = await kek(pw, salt, h.iter);
+  try { return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, k, wrap)); }
+  catch (e) { throw e.name === 'OperationError' ? Object.assign(new Error('Password sbagliata'), { wrong: true }) : e; }
+}
+/* errori di fila: un solo byte riscritto sul posto, cosi' resta anche chiudendo l'app o a spazio esaurito */
+const MAX = 10;
+async function wrongCount() { const b = await readSmall('tc'); return b?.length && b[0] <= MAX ? b[0] : 0; }
+async function setWrong(n) {
+  const h = await (await (await root()).getFileHandle('tc', { create: true })).createSyncAccessHandle();
+  try { if (h.write(new Uint8Array([n]), { at: 0 }) !== 1) throw new DOMException('Spazio esaurito', 'QuotaExceededError'); h.flush(); } finally { h.close(); }
 }
 async function useMaster(raw) {
   master = await crypto.subtle.importKey('raw', raw, 'HKDF', false, ['deriveKey']);
@@ -181,7 +191,7 @@ async function step(c, data) {
 }
 
 const ops = {
-  async status() { const u = await usage(); return { exists: (await headers()).length > 0, leftovers: u.entries, disk: u.disk }; },
+  async status() { const u = await usage(); return { exists: (await headers()).length > 0, leftovers: u.entries, disk: u.disk, left: MAX - await wrongCount().catch(() => 0) }; },
   async create(pw) {
     if ((await usage()).entries) throw new Error('Ci sono ancora dati vecchi: distruggili prima');
     const raw = rnd(32);
@@ -192,8 +202,17 @@ const ops = {
     const hs = await headers();
     if (!hs.length) throw new Error('Nessun quaderno');
     // due intestazioni solo se un cambio password e' stato interrotto: vale quella che si apre
-    let raw, used;
-    for (const h of hs) { try { raw = await unwrap(h, pw); used = h; break; } catch (e) { if (h === hs.at(-1)) throw e; } }
+    let raw, used, other = null, before = null, n = 0;
+    // il tentativo si segna prima della verifica: chiudere l'app a meta' non lo annulla.
+    // Se il contatore non funziona, la password giusta deve aprire lo stesso.
+    try { before = await wrongCount(); n = Math.min(MAX, before + 1); await setWrong(n); } catch { /* vedi sopra */ }
+    for (const h of hs) { try { raw = await unwrap(h, pw); used = h; break; } catch (e) { if (!e.wrong) other = e; } }
+    if (!raw && other) { if (before !== null) await setWrong(before).catch(() => { }); throw other; }
+    if (!raw) {
+      if (n >= MAX) { await ops.wipe(); return { wrong: true, wiped: true }; }
+      return { wrong: true, left: MAX - n };
+    }
+    await setWrong(0).catch(() => { });
     for (const h of hs) if (h !== used) await rm(h.n);
     await useMaster(raw);
     const unreadable = await load();
@@ -214,6 +233,8 @@ const ops = {
     return usage();
   },
   usage,
+  /* blocco: dimentica le chiavi dopo aver finito la scrittura in corso */
+  shut() { for (const id of [...open.keys()]) closeOne(id); master = null; guardKey = null; keys.clear(); files.clear(); albums = []; albumSlot = null; },
   /* registra un tentativo; con lo stesso nome aggiunge poi la foto */
   async intrude(name, time, jpg) {
     const g = await guardRead(); if (!g) return null;
@@ -252,7 +273,7 @@ const ops = {
     }
   },
   /* anteprima: cifrata con la chiave del suo file */
-  async thumb(id) { return need(id).th ? unseal(id, 't', await readSmall(id + '.t')) : null; },
+  async thumb(id) { const f = need(id); if (!f.th) return null; try { return await unseal(id, 't', await readSmall(id + '.t')); } catch { f.th = false; return null; } },
   async setThumb(id, buf) { const f = need(id); await writeSmall(id + '.t', await seal(id, 't', buf)); f.th = true; },
   albums() { return albums; },
   async setAlbums(list) {

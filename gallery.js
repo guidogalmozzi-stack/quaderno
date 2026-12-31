@@ -87,7 +87,7 @@ async function fill(t) {
   const f = byId(t.dataset.id); if (!f?.th || t.querySelector('img') || t.dataset.busy) return;
   t.dataset.busy = 1;
   try {
-    const r = await thumbURL(f.id); if (!r) return;
+    const r = await thumbURL(f.id); if (!r) { f.th = false; thumbLoop(); return; }
     if (!t.dataset.near || !t.isConnected) return URL.revokeObjectURL(r.u);
     t.querySelector('.ph')?.remove(); t.prepend(el('img', { src: r.u, alt: '', draggable: false }));
     if (r.d && !t.querySelector('.dur')) t.append(el('span', { className: 'dur' }, time(r.d)));
@@ -172,6 +172,7 @@ function screen(...k) { const y = scrollY; $app.replaceChildren(...k.filter(Bool
 
 /* --- schermate --- */
 async function home() {
+  if (owed) return lock();
   S.list = (await call('list')).filter(f => f.done).sort((a, b) => (b.mtime || 0) - (a.mtime || 0) || a.name.localeCompare(b.name, 'it', { numeric: true }));
   S.albums = await call('albums'); S.tries = await call('tries'); S.prot = await protection(false);
   if (S.album && !S.albums.some(a => a.id === S.album)) S.album = null;
@@ -183,12 +184,12 @@ async function render(keep) {
 }
 function library() {
   const list = S.filter === 'all' ? S.list : S.list.filter(f => S.filter === 'doc' ? !['image', 'video'].includes(kind(f)) : kind(f) === S.filter);
-  const pick = el('input', { type: 'file', multiple: true, id: 'pick', onchange: e => addFiles([...e.target.files]) });
+  const pick = el('input', { type: 'file', multiple: true, id: 'pick', onchange: e => { hold = false; addFiles([...e.target.files]); }, oncancel: () => { hold = false; } });
   const chips = el('div', { className: 'chips' }, ...[['all', 'Tutto'], ['image', 'Foto'], ['video', 'Video'], ['doc', 'Altri file']].map(([k, t]) => { const b = el('button', { type: 'button', className: S.filter === k ? 'now' : '', onclick: () => { S.filter = k; render(); } }, t); b.setAttribute('aria-pressed', S.filter === k); return b; }));
   current = grid(list, true);
   const y = screen(head(S.adding ? 'Scegli gli elementi' : 'Libreria', list, S.adding ? null : btn('Aggiungi', async () => {
     const r = await sheet('Aggiungi', [{ t: 'Da questo iPhone', v: 'pick', c: 'main' }, { t: 'Ricevi da Mac o da un altro iPhone', v: 'recv' }]);
-    if (r === 'pick') pick.click(); if (r === 'recv') receiveScreen();
+    if (r === 'pick') { hold = true; pick.click(); } if (r === 'recv') receiveScreen();
   }, 'small main')), pick, S.adding || !newTries() ? null : btn(nf.format(newTries()) + (newTries() === 1 ? ' tentativo' : ' tentativi') + ' con password sbagliata: guarda', triesScreen, 'del'), S.prot ? null : p('NON protetti dalla pulizia automatica: vedi Impostazioni', 'bad'), chips, el('p', { id: 'prep', className: 'mute' }),
     list.length ? current : p(S.list.length ? 'Nessun elemento di questo tipo.' : 'Ancora vuota. Tocca «Aggiungi» per iniziare.', 'mute'));
   current.paint(); return y;
@@ -225,7 +226,7 @@ async function settings() {
       S.prot ? null : btn('Chiedi la protezione', async () => { await protection(true); await home(); })),
     btn('Ricevi da Mac o da un altro iPhone', receiveScreen),
     S.list.length ? btn('Invia tutto a un altro iPhone', () => sendScreen(S.list.map(f => ({ ...f, read: i => call('readChunk', [f.id, i]) })), home, null, S.albums.map(a => ({ name: a.name, keys: a.items.map(i => byId(i)?.key).filter(Boolean) })))) : null,
-    btn('Password sbagliate' + (S.tries.list.length ? ': ' + nf.format(S.tries.list.length) : ''), triesScreen), btn('Cambia password', pwScreen), btn('Chiudi il quaderno', () => location.reload()), btn('Distruggi tutto', wipeScreen, 'del'), p('Versione ' + VERSION, 'mute'));
+    btn('Password sbagliate' + (S.tries.list.length ? ': ' + nf.format(S.tries.list.length) : ''), triesScreen), btn('Cambia password', pwScreen), btn('Chiudi il quaderno', lock), btn('Distruggi tutto', wipeScreen, 'del'), p('Il quaderno si chiude ogni volta che esci. Dopo 10 password sbagliate di fila si cancella tutto.', 'mute'), p('Versione ' + VERSION, 'mute'));
   bar(); return y;
 }
 
@@ -246,10 +247,11 @@ async function exportFiles(fs) {
   d.append(el('button', { type: 'button', onclick: close }, 'Annulla')); document.body.append(d); d.showModal();
   try {
     const out = await working(async () => { const o = []; for (const [i, f] of fs.entries()) { if (off) return null; o.push(new File([await wholeBlob(f, (a, n) => st.textContent = `Preparo ${i + 1} di ${fs.length} (${Math.round(a / n * 100)}%)`)], base(f), { type: typeOf(f), lastModified: f.mtime })); } return o; });
+    if (owed) return lock();
     if (!out || off) return;
     st.textContent = 'La copia salvata fuori non è cifrata.'; st.className = 'bad';
     st.after(btn('Salva adesso', async () => {
-      if (navigator.canShare?.({ files: out })) { try { await navigator.share({ files: out }); } catch (e) { if (e.name !== 'AbortError') throw e; return; } }
+      if (navigator.canShare?.({ files: out })) { hold = true; try { await navigator.share({ files: out }); } catch (e) { if (e.name !== 'AbortError') throw e; return; } finally { hold = false; if (document.hidden) lock(); } }
       else for (const f of out) { const u = URL.createObjectURL(f); el('a', { href: u, download: f.name }).click(); setTimeout(() => URL.revokeObjectURL(u), 60000); }
       close();
     }, 'main'));
