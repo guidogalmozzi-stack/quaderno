@@ -2,7 +2,7 @@
 const $app = document.getElementById('app');
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
-const VERSION = 6;
+const VERSION = 7;
 let busy = false, unlocked = false, hold = false, owed = false, away = false, locking = false;
 
 /* --- utilita' --- */
@@ -100,7 +100,8 @@ async function start() {
   if (!navigator.storage?.getDirectory || !window.isSecureContext) return show(el('h1', {}, 'Quaderno'), p('Questo browser non può usare Quaderno. Serve Safari aggiornato.'));
   if (iOS && !standalone) return show(el('h1', {}, 'Quaderno'), el('div', { className: 'card' },
     p('Per usarlo, aggiungilo alla schermata Home:'), p('1. Tocca il pulsante Condividi di Safari.'), p('2. Scegli «Aggiungi alla schermata Home».'), p('3. Apri Quaderno dalla nuova icona.')),
-    p('Aperto così, dentro Safari, i dati non sarebbero protetti.', 'mute'));
+    p('Aperto così, dentro Safari, i dati non sarebbero protetti.', 'mute'), p('Versione ' + VERSION, 'mute'));
+  try { screen.orientation?.lock?.('portrait')?.catch(() => { }); } catch { /* non disponibile: vale il manifest */ }
   if (!iOS && !new URLSearchParams(location.search).has('archivio')) return macHome();
   const free = await new Promise(ok => navigator.locks ? navigator.locks.request('quaderno', { ifAvailable: true }, l => { ok(!!l); return l ? new Promise(() => { }) : null; }) : ok(true));
   if (!free) return show(el('h1', {}, 'Quaderno'), p('È già aperto in un’altra finestra. Chiudi quella e riapri.'));
