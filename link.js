@@ -79,6 +79,8 @@ const Link = (() => {
     const total = items.reduce((a, x) => a + x.size, 0), failed = [];
     let base = 0, okN = 0;
     w.json({ t: 'hello', n: items.length, total });
+    const tell = async pick => { for (const a of albums) { const ks = pick(a); for (let i = 0; i === 0 || i < ks.length; i += 400) { w.json({ t: 'album', name: a.name, from: a.from, keys: ks.slice(i, i + 400) }); await w.drain(); } } };
+    await tell(a => a.keys);       // subito, cosi' anche un invio interrotto resta nel suo album
     const next = async () => { const m = JSON.parse(await w.recv()); if (m.t === 'err') throw new Error('Altro dispositivo: ' + m.why); return m; };
     for (let idx = 0; idx < items.length; idx++) {
       const it = items[idx]; let key = it.key, tries = 0, done = false, why = '';
@@ -116,10 +118,7 @@ const Link = (() => {
       done ? okN++ : failed.push({ name: it.name, why });
       base += it.size;
     }
-    for (const a of albums) {
-      const ks = a.keys.map(k => sentKey.get(k)).filter(Boolean);
-      for (let i = 0; i === 0 || i < ks.length; i += 400) { w.json({ t: 'album', name: a.name, keys: ks.slice(i, i + 400) }); await w.drain(); }
-    }
+    await tell(a => a.keys.map(k => sentKey.get(k)).filter(Boolean));
     w.json({ t: 'bye', ok: okN });
     const f = await next();
     if (f.t !== 'final') throw new Error('Risposta inattesa');
@@ -127,6 +126,7 @@ const Link = (() => {
   }
   /* sink: begin(item) put(id,i,buf) finish(id,chain) */
   async function receiveAll(w, sink, prog) {
+    const albs = new Map(), file = async () => { for (const a of albs.values()) await sink.album(a.name, [...a.keys], a.from); };
     let hello, cur = null, okN = 0, base = 0, part = null, got = 0;
     try {
       for (;;) {
@@ -150,13 +150,13 @@ const Link = (() => {
           cur = { ...m, id: b.id }; w.json({ t: 'have', have: b.have });
         } else if (m.t === 'end') {
           const r = await sink.finish(cur.id, m.chain);
-          if (r === 'ok') { okN++; base += cur.size; prog({ idx: cur.idx, n: hello.n, name: cur.name, bytes: base, total: hello.total }); }
+          if (r === 'ok') { okN++; if (okN % 20 === 1) await file(); base += cur.size; prog({ idx: cur.idx, n: hello.n, name: cur.name, bytes: base, total: hello.total }); }
           w.json({ t: r });
         } else if (m.t === 'skip') base += cur.size;
-        else if (m.t === 'album') { if (typeof m.name === 'string' && Array.isArray(m.keys)) await sink.album(m.name, m.keys); }
-        else if (m.t === 'bye') { w.json({ t: 'final', ok: okN }); await w.drain(); return { sent: okN, n: hello.n, total: hello.total }; }
+        else if (m.t === 'album') { if (typeof m.name === 'string' && Array.isArray(m.keys)) { const id = m.from || m.name, a = albs.get(id) || { name: m.name, from: typeof m.from === 'string' ? m.from : null, keys: new Set() }; m.keys.forEach(k => a.keys.add(k)); albs.set(id, a); } }
+        else if (m.t === 'bye') { await file(); w.json({ t: 'final', ok: okN }); await w.drain(); return { sent: okN, n: hello.n, total: hello.total }; }
       }
-    } catch (e) { try { w.json({ t: 'err', why: e.message }); await w.drain(); } catch { } throw e; }
+    } catch (e) { await file().catch(() => { }); try { w.json({ t: 'err', why: e.message }); await w.drain(); } catch { } throw e; }
   }
   return { offer, answer, wire, opened, sendAll, receiveAll, CH, step, hex };
 })();

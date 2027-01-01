@@ -155,6 +155,7 @@ async function importPacks(list, extra = []) {
 }
 async function takePacks(opened, saved, bad, prog) {
   const sets = new Map(), total = opened.reduce((a, o) => a + o.file.size, 0); let done = 0;
+  try {
   for (const o of opened) {
     const { set, list, cuts, albums, part } = o.info; let e = sets.get(set);
     if (!e) { e = saved.find(x => x.set === set) || { set, got: [] }; Object.assign(e, { list, cuts, albums, code: o.code }); sets.set(set, e); await call('expectSave', [e]); }
@@ -178,8 +179,8 @@ async function takePacks(opened, saved, bad, prog) {
     }
     if (clean && !e.got.includes(part)) { e.got.push(part); await call('expectSave', [e]); }
   }
-  for (const e of sets.values()) for (const a of e.albums || []) await sink.album(a.name, a.keys);
   return [...sets.values()];
+  } finally { for (const e of sets.values()) for (const a of e.albums || []) await sink.album(a.name, a.keys, a.from).catch(() => { }); }
 }
 async function packResult(sets, bad = []) {
   const cards = []; let all = !bad.conflict && sets.length > 0;

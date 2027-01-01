@@ -2,7 +2,7 @@
 const $app = document.getElementById('app');
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
-const VERSION = 8;
+const VERSION = 9;
 let busy = false, unlocked = false, hold = false, owed = false, away = false, locking = false;
 
 /* --- utilita' --- */
@@ -34,7 +34,7 @@ function startWorker() {
   W.onerror = e => { for (const x of wait.values()) x.no(new Error('Errore interno: ' + e.message)); wait.clear(); };
 }
 const call = (op, args = [], tr = []) => new Promise((ok, no) => { const id = ++seq; wait.set(id, { ok, no }); W.postMessage({ id, op, args }, tr); });
-const sink = { begin: it => call('begin', [it]), put: (id, i, b) => call('put', [id, i, b], [b]), finish: (id, c) => call('finish', [id, c]), album: (n, k) => call('mergeAlbum', [n, k]) };
+const sink = { begin: it => call('begin', [it]), put: (id, i, b) => call('put', [id, i, b], [b]), finish: (id, c) => call('finish', [id, c]), album: (n, k, f) => call('mergeAlbum', [n, k, f]) };
 async function protection(request) {
   if (!navigator.storage?.persisted) return false;
   if (await navigator.storage.persisted()) return true;
@@ -227,15 +227,19 @@ async function receiveScreen() {
     }
   }
 }
+let macIdle = false;      // pagina di invio aperta ma ferma: si puo' aggiornare da sola
 function macHome() {
-  const go = async list => { const { items, skipped } = await fromFiles(list); if (!items.length) return;
+  macIdle = true;
+  const go = async list => { if (!list.length) return; macIdle = false; const { items, skipped } = await fromFiles(list); if (!items.length) return macHome();
+    const top = new Set(items.map(x => x.name.includes('/') ? x.name.split('/')[0] : '')), name = top.size === 1 && [...top][0] || 'Invio del ' + new Intl.DateTimeFormat('it-IT', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(Date.now());
+    const albums = [{ name, keys: items.map(x => x.key), from: 'invio:' + await hashKey(items.map(x => x.key).sort().join()) }];
     const tot = items.reduce((a, x) => a + x.size, 0);
-    show(el('h1', {}, 'Pronto da inviare'), el('div', { className: 'card' }, el('div', { className: 'big' }, gb(tot)), p(`${files(items.length)}, ${exact(tot)}`, 'mute'), skipped ? p(`Escluso ${files(skipped)} di sistema (.DS_Store).`, 'mute') : null),
-      btn('Prepara per AirDrop', () => sendPacks(items, macHome, [], async () => { const c = sessionStorage.getItem('codice') || Pack.newCode(); sessionStorage.setItem('codice', c); return c; }), 'main'), p('Non serve il Wi-Fi di casa. Crea dei pacchetti cifrati nella cartella Download: serve spazio libero sul Mac pari a circa due volte questi file.', 'mute'),
-      btn('Collega l’iPhone sullo stesso Wi-Fi', () => sendScreen(items, macHome, 'L’iPhone ha riletto ogni file e corrisponde all’originale. Prima di cancellare dal Mac, apri qualche file sull’iPhone: dopo sarà l’unica copia.')), btn('Indietro', macHome)); };
+    show(el('h1', {}, 'Pronto da inviare'), el('div', { className: 'card' }, el('div', { className: 'big' }, gb(tot)), p(`${files(items.length)}, ${exact(tot)}`, 'mute'), skipped ? p(`Escluso ${files(skipped)} di sistema (.DS_Store).`, 'mute') : null, p(`Sull’iPhone: album «${name}»`)),
+      btn('Prepara per AirDrop', () => sendPacks(items, macHome, albums, async () => { const c = sessionStorage.getItem('codice') || Pack.newCode(); sessionStorage.setItem('codice', c); return c; }), 'main'), p('Non serve il Wi-Fi di casa. Crea dei pacchetti cifrati nella cartella Download: serve spazio libero sul Mac pari a circa due volte questi file.', 'mute'),
+      el('details', {}, el('summary', {}, 'Altro modo: collegamento sullo stesso Wi-Fi'), p('Di solito è più lento. I due dispositivi devono stare accesi e sulla stessa rete.', 'mute'), btn('Collega l’iPhone', () => sendScreen(items, macHome, 'L’iPhone ha riletto ogni file e corrisponde all’originale. Prima di cancellare dal Mac, apri qualche file sull’iPhone: dopo sarà l’unica copia.', albums))), btn('Indietro', macHome)); };
   const a = el('input', { type: 'file', multiple: true, id: 'files', onchange: e => go([...e.target.files]) }), b = el('input', { type: 'file', id: 'folder', onchange: e => go([...e.target.files]) }); b.webkitdirectory = true;
   show(el('h1', {}, 'Invia dal Mac all’iPhone'), p('I file vanno dal Mac all’iPhone cifrati e senza passare da internet, con AirDrop o sul tuo Wi-Fi. Sul Mac non viene cancellato nulla.'),
-    a, b, btn('Scegli una cartella', () => b.click(), 'main'), btn('Scegli dei file', () => a.click()));
+    a, b, btn('Scegli una cartella', () => b.click(), 'main'), btn('Scegli dei file', () => a.click()), p('Ogni invio arriva sull’iPhone in un album suo. Versione ' + VERSION, 'mute'));
 }
 
 /* --- avvio --- */
@@ -262,6 +266,7 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('controllerchange', () => applying && location.reload());
   const offer = w => {
     if (!w || !navigator.serviceWorker.controller || document.getElementById('upd')) return;
+    if (macIdle) { applying = true; return w.postMessage('attiva'); }
     document.body.append(el('div', { id: 'upd' }, btn('Aggiornamento pronto: applica', () => { if (busy) throw new Error('Aspetta la fine del trasferimento'); applying = true; w.postMessage('attiva'); }, 'main')));
   };
   navigator.serviceWorker.register('sw.js').then(reg => {

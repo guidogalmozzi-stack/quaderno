@@ -306,16 +306,23 @@ const ops = {
   albums() { return albums; },
   async setAlbums(list) {
     const old = albums;
-    albums = list.map(a => ({ id: String(a.id), name: String(a.name).slice(0, 100), items: [...new Set(a.items)].filter(id => files.has(id)) }));
+    albums = list.map(a => ({ ...(a.from ? { from: String(a.from) } : {}), id: String(a.id), name: String(a.name).slice(0, 100), items: [...new Set(a.items)].filter(id => files.has(id)) }));
     try { await storeAlbums(); } catch (e) { albums = old; throw e; }
     return albums;
   },
-  /* album in arrivo da un altro telefono: si uniscono a quelli con lo stesso nome */
-  async mergeAlbum(name, keysIn) {
+  /* album in arrivo. Con 'from' (l'invio di origine) ogni invio resta separato anche a parita' di nome,
+     e riprendere lo stesso invio continua nello stesso album, pure se e' stato rinominato. */
+  async mergeAlbum(name, keysIn, from = null) {
+    name = String(name).slice(0, 90) || 'Album';
     const byKey = new Map([...files.values()].filter(f => f.done).map(f => [f.key, f.id]));
-    let a = albums.find(x => x.name === name);
-    if (!a) albums.push(a = { id: hex(rnd(8)), name: String(name).slice(0, 100), items: [] });
-    for (const k of keysIn) { const id = byKey.get(k); if (id && !a.items.includes(id)) a.items.push(id); }
+    const ids = keysIn.map(k => byKey.get(k)).filter(Boolean);
+    let a = albums.find(x => from ? x.from === from || 'album:' + x.id === from : x.name === name);
+    if (!a) {
+      if (keysIn.length && !ids.length) return;
+      let free = name; if (from) for (let n = 2; albums.some(x => x.name === free); n++) free = name + ' ' + n;
+      albums.push(a = { ...(from ? { from: String(from) } : {}), id: hex(rnd(8)), name: free, items: [] });
+    } else if (ids.every(id => a.items.includes(id))) return;
+    a.items = [...new Set([...a.items, ...ids])];
     await storeAlbums();
   },
   /* ricezione: stessa strada per file scelti sul telefono e per quelli in arrivo */
