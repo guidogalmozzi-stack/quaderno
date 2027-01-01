@@ -158,5 +158,5 @@ const Link = (() => {
       }
     } catch (e) { try { w.json({ t: 'err', why: e.message }); await w.drain(); } catch { } throw e; }
   }
-  return { offer, answer, wire, opened, sendAll, receiveAll, CH };
+  return { offer, answer, wire, opened, sendAll, receiveAll, CH, step, hex };
 })();

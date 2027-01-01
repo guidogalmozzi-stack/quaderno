@@ -2,7 +2,7 @@
 const $app = document.getElementById('app');
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
-const VERSION = 7;
+const VERSION = 8;
 let busy = false, unlocked = false, hold = false, owed = false, away = false, locking = false;
 
 /* --- utilita' --- */
@@ -90,8 +90,8 @@ function progressCard(title) {
     const now = performance.now(); if (!t0) { t0 = now; b0 = x.bytes; }
     bar.value = x.total ? x.bytes / x.total : 1;
     l1.textContent = `${gb(x.bytes)} di ${gb(x.total)}`;
-    const v = (x.bytes - b0) / Math.max(1, now - t0) / 1000;
-    l2.textContent = `File ${x.idx + 1} di ${x.n}: ${x.name}` + (now - t0 > 3000 && v > 0 ? ` (${nf.format(Math.round(v))} MB al secondo)` : '');
+    const v = (x.bytes - b0) / Math.max(1, now - t0) / 1000, r = v >= 10 ? Math.round(v) : Math.round(v * 10) / 10;
+    l2.textContent = `File ${x.idx + 1} di ${x.n}: ${x.name}` + (now - t0 > 3000 && v > 0 ? ` (${r ? nf.format(r) : 'meno di 0,1'} MB al secondo)` : '');
   } };
 }
 
@@ -102,10 +102,10 @@ async function start() {
     p('Per usarlo, aggiungilo alla schermata Home:'), p('1. Tocca il pulsante Condividi di Safari.'), p('2. Scegli «Aggiungi alla schermata Home».'), p('3. Apri Quaderno dalla nuova icona.')),
     p('Aperto così, dentro Safari, i dati non sarebbero protetti.', 'mute'), p('Versione ' + VERSION, 'mute'));
   try { screen.orientation?.lock?.('portrait')?.catch(() => { }); } catch { /* non disponibile: vale il manifest */ }
-  if (!iOS && !new URLSearchParams(location.search).has('archivio')) return macHome();
+  if (!iOS && !new URLSearchParams(location.search).has('archivio')) { startWorker(); navigator.locks?.request('pacchi', { ifAvailable: true }, l => l && call('packClean').catch(() => { }).then(() => new Promise(() => { }))); return macHome(); }
   const free = await new Promise(ok => navigator.locks ? navigator.locks.request('quaderno', { ifAvailable: true }, l => { ok(!!l); return l ? new Promise(() => { }) : null; }) : ok(true));
   if (!free) return show(el('h1', {}, 'Quaderno'), p('È già aperto in un’altra finestra. Chiudi quella e riapri.'));
-  startWorker(); gate();
+  startWorker(); call('packClean').catch(() => { }); gate();
 }
 async function gate() {
   const s = await call('status');
@@ -146,6 +146,7 @@ function wipeScreen() {
 }
 async function addFiles(list) {
   if (!list.length) return;
+  if (list.some(isPack)) { if (!list.every(isPack)) throw new Error('Scegli i pacchetti separatamente dagli altri file'); return importPacks(list); }
   const pc = progressCard('Cifro e controllo i file'); show(pc.node, p('Tieni aperta questa schermata.', 'mute'));
   try { resultScreen(await working(async () => ingest((await fromFiles(list)).items, pc.set)), 'copiati', home); }
   catch (e) { await home(); note(e.message + '. Per continuare, scegli di nuovo gli stessi file.'); }
@@ -230,9 +231,10 @@ function macHome() {
   const go = async list => { const { items, skipped } = await fromFiles(list); if (!items.length) return;
     const tot = items.reduce((a, x) => a + x.size, 0);
     show(el('h1', {}, 'Pronto da inviare'), el('div', { className: 'card' }, el('div', { className: 'big' }, gb(tot)), p(`${files(items.length)}, ${exact(tot)}`, 'mute'), skipped ? p(`Escluso ${files(skipped)} di sistema (.DS_Store).`, 'mute') : null),
-      btn('Collega l’iPhone', () => sendScreen(items, macHome, 'L’iPhone ha riletto ogni file e corrisponde all’originale. Prima di cancellare dal Mac, apri qualche file sull’iPhone: dopo sarà l’unica copia.'), 'main'), btn('Indietro', macHome)); };
+      btn('Prepara per AirDrop', () => sendPacks(items, macHome, [], async () => { const c = sessionStorage.getItem('codice') || Pack.newCode(); sessionStorage.setItem('codice', c); return c; }), 'main'), p('Non serve il Wi-Fi di casa. Crea dei pacchetti cifrati nella cartella Download: serve spazio libero sul Mac pari a circa due volte questi file.', 'mute'),
+      btn('Collega l’iPhone sullo stesso Wi-Fi', () => sendScreen(items, macHome, 'L’iPhone ha riletto ogni file e corrisponde all’originale. Prima di cancellare dal Mac, apri qualche file sull’iPhone: dopo sarà l’unica copia.')), btn('Indietro', macHome)); };
   const a = el('input', { type: 'file', multiple: true, id: 'files', onchange: e => go([...e.target.files]) }), b = el('input', { type: 'file', id: 'folder', onchange: e => go([...e.target.files]) }); b.webkitdirectory = true;
-  show(el('h1', {}, 'Invia dal Mac all’iPhone'), p('I file vanno dal Mac all’iPhone sul tuo Wi-Fi, cifrati e senza passare da internet. Sul Mac non viene cancellato nulla.'),
+  show(el('h1', {}, 'Invia dal Mac all’iPhone'), p('I file vanno dal Mac all’iPhone cifrati e senza passare da internet, con AirDrop o sul tuo Wi-Fi. Sul Mac non viene cancellato nulla.'),
     a, b, btn('Scegli una cartella', () => b.click(), 'main'), btn('Scegli dei file', () => a.click()));
 }
 

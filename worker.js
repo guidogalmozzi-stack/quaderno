@@ -190,7 +190,35 @@ async function step(c, data) {
   return new Uint8Array(await crypto.subtle.digest('SHA-256', j));
 }
 
+/* pacchetti per AirDrop: file temporanei gia' cifrati, fuori dalla cartella del quaderno */
+let packFile = null, packPos = 0;
+async function packClean() { if (packFile) { packFile.close(); packFile = null; } try { await (await navigator.storage.getDirectory()).removeEntry('pacchi', { recursive: true }); } catch (e) { if (e.name !== 'NotFoundError') throw e; } }
+/* invii in arrivo, non ancora completi */
+async function readExpect() { const b = await readSmall('ex'); if (!b) return []; try { return JSON.parse(td.decode(await unseal('expect', 'e', b))); } catch { return []; } }
+async function writeExpect(l) { l.length ? await writeSmall('ex', await seal('expect', 'e', te.encode(JSON.stringify(l)))) : await rm('ex'); }
+
 const ops = {
+  packClean,
+  async packStart(name) {
+    if (packFile) packFile.close();
+    packFile = await (await (await (await navigator.storage.getDirectory()).getDirectoryHandle('pacchi', { create: true })).getFileHandle(name, { create: true })).createSyncAccessHandle(); packFile.truncate(0); packPos = 0;
+  },
+  packWrite(buf) { const b = new Uint8Array(buf); if (packFile.write(b, { at: packPos }) !== b.length) throw new DOMException('Spazio esaurito', 'QuotaExceededError'); packPos += b.length; },
+  packEnd() { if (packFile) { packFile.flush(); packFile.close(); packFile = null; } },
+  /* codice dei pacchetti: resta lo stesso per un giorno, cosi' un blocco a meta' invio non lo cambia */
+  async packCode(fresh) {
+    const b = await readSmall('pc'); if (b) try { const j = JSON.parse(td.decode(await unseal('expect', 'c', b))); if (Date.now() - j.time < 86400000) return j.code; } catch { }
+    await writeSmall('pc', await seal('expect', 'c', te.encode(JSON.stringify({ code: fresh, time: Date.now() })))); return fresh;
+  },
+  expect: readExpect,
+  async expectSave(e) { await writeExpect([...(await readExpect()).filter(x => x.set !== e.set), e]); },
+  async expectDrop(set) { await writeExpect((await readExpect()).filter(x => x.set !== set)); },
+  /* per ogni chiave: -1 se il file e' completo e controllato, altrimenti i blocchi gia' scritti */
+  async arrived(list) {
+    const by = new Map([...files.values()].map(f => [f.key, f])), out = [];
+    for (const k of list) { const f = by.get(k); out.push(!f ? 0 : f.done ? -1 : Math.floor((await handle(f.id)).getSize() / REC)); }
+    return out;
+  },
   async status() { const u = await usage(); return { exists: (await headers()).length > 0, leftovers: u.entries, disk: u.disk, left: MAX - await wrongCount().catch(() => 0) }; },
   async create(pw) {
     if ((await usage()).entries) throw new Error('Ci sono ancora dati vecchi: distruggili prima');
@@ -226,7 +254,7 @@ const ops = {
   async wipe() {
     for (const id of [...open.keys()]) closeOne(id);
     master = null; keys.clear(); files.clear(); albums = []; albumSlot = null; guardKey = null;
-    await rm('h0'); await rm('h1');           // senza questi, il resto e' gia' illeggibile
+    await rm('h0'); await rm('h1'); await packClean().catch(() => { });           // senza questi, il resto e' gia' illeggibile
     const names = [];
     for await (const [n] of (await root()).entries()) names.push(n);
     for (const n of names) await rm(n);

@@ -174,7 +174,7 @@ function screen(...k) { const y = scrollY; $app.replaceChildren(...k.filter(Bool
 async function home() {
   if (owed) return lock();
   S.list = (await call('list')).filter(f => f.done).sort((a, b) => (b.mtime || 0) - (a.mtime || 0) || a.name.localeCompare(b.name, 'it', { numeric: true }));
-  S.albums = await call('albums'); S.tries = await call('tries'); S.prot = await protection(false);
+  S.albums = await call('albums'); S.tries = await call('tries'); S.expect = await call('expect'); S.prot = await protection(false);
   if (S.album && !S.albums.some(a => a.id === S.album)) S.album = null;
   await render(true); thumbLoop();
 }
@@ -188,9 +188,9 @@ function library() {
   const chips = el('div', { className: 'chips' }, ...[['all', 'Tutto'], ['image', 'Foto'], ['video', 'Video'], ['doc', 'Altri file']].map(([k, t]) => { const b = el('button', { type: 'button', className: S.filter === k ? 'now' : '', onclick: () => { S.filter = k; render(); } }, t); b.setAttribute('aria-pressed', S.filter === k); return b; }));
   current = grid(list, true);
   const y = screen(head(S.adding ? 'Scegli gli elementi' : 'Libreria', list, S.adding ? null : btn('Aggiungi', async () => {
-    const r = await sheet('Aggiungi', [{ t: 'Da questo iPhone', v: 'pick', c: 'main' }, { t: 'Ricevi da Mac o da un altro iPhone', v: 'recv' }]);
-    if (r === 'pick') { hold = true; pick.click(); } if (r === 'recv') receiveScreen();
-  }, 'small main')), pick, S.adding || !newTries() ? null : btn(nf.format(newTries()) + (newTries() === 1 ? ' tentativo' : ' tentativi') + ' con password sbagliata: guarda', triesScreen, 'del'), S.prot ? null : p('NON protetti dalla pulizia automatica: vedi Impostazioni', 'bad'), chips, el('p', { id: 'prep', className: 'mute' }),
+    const r = await sheet('Aggiungi', [{ t: 'Da questo iPhone', v: 'pick', c: 'main' }, { t: 'Pacchetti AirDrop', v: 'packs' }, { t: 'Ricevi sullo stesso Wi-Fi', v: 'recv' }]);
+    if (r === 'pick') { hold = true; pick.click(); } if (r === 'packs') pickPacks(); if (r === 'recv') receiveScreen();
+  }, 'small main')), pick, S.adding || !S.expect.length ? null : btn('Invio da completare: guarda che cosa manca', () => packResult(S.expect), 'del'), S.adding || !newTries() ? null : btn(nf.format(newTries()) + (newTries() === 1 ? ' tentativo' : ' tentativi') + ' con password sbagliata: guarda', triesScreen, 'del'), S.prot ? null : p('NON protetti dalla pulizia automatica: vedi Impostazioni', 'bad'), chips, el('p', { id: 'prep', className: 'mute' }),
     list.length ? current : p(S.list.length ? 'Nessun elemento di questo tipo.' : 'Ancora vuota. Tocca «Aggiungi» per iniziare.', 'mute'));
   current.paint(); return y;
 }
@@ -224,13 +224,16 @@ async function settings() {
     el('div', { className: 'card' }, S.prot ? p('Protetti dalla pulizia automatica', 'ok') : p('NON protetti dalla pulizia automatica', 'bad'),
       p(S.prot ? 'L’iPhone ha confermato la protezione adesso.' : 'L’iPhone potrebbe cancellare i dati se manca spazio. Non caricare file importanti.', 'mute'),
       S.prot ? null : btn('Chiedi la protezione', async () => { await protection(true); await home(); })),
-    btn('Ricevi da Mac o da un altro iPhone', receiveScreen),
-    S.list.length ? btn('Invia tutto a un altro iPhone', () => sendScreen(S.list.map(f => ({ ...f, read: i => call('readChunk', [f.id, i]) })), home, null, S.albums.map(a => ({ name: a.name, keys: a.items.map(i => byId(i)?.key).filter(Boolean) })))) : null,
+    el('h2', {}, 'Con AirDrop'), btn('Importa pacchetti AirDrop', pickPacks), S.list.length ? btn('Invia tutto con AirDrop', () => sendPacks(outItems(), home, outAlbums(), () => call('packCode', [Pack.newCode()]))) : null,
+    el('h2', {}, 'Sullo stesso Wi-Fi'), btn('Ricevi da Mac o da un altro iPhone', receiveScreen), S.list.length ? btn('Invia tutto a un altro iPhone', () => sendScreen(outItems(), home, null, outAlbums())) : null,
+    el('h2', {}, 'Sicurezza'),
     btn('Password sbagliate' + (S.tries.list.length ? ': ' + nf.format(S.tries.list.length) : ''), triesScreen), btn('Cambia password', pwScreen), btn('Chiudi il quaderno', lock), btn('Distruggi tutto', wipeScreen, 'del'), p('Il quaderno si chiude ogni volta che esci. Dopo 10 password sbagliate di fila si cancella tutto.', 'mute'), p('Versione ' + VERSION, 'mute'));
   bar(); return y;
 }
 
 /* --- azioni --- */
+const outItems = () => S.list.map(f => ({ ...f, read: i => call('readChunk', [f.id, i]) }));
+const outAlbums = () => S.albums.map(a => ({ name: a.name, keys: a.items.map(i => byId(i)?.key).filter(Boolean) }));
 async function createAlbum(items) { const n = await askName('Nuovo album'); if (!n) return null; const id = newId(); await saveAlbums([...S.albums, { id, name: n, items }]); return id; }
 async function toAlbum(ids) {
   const r = await sheet('Aggiungi a un album', [{ t: 'Nuovo album', v: 'new', c: 'main' }, ...S.albums.map(a => ({ t: a.name, v: a.id }))]); if (!r) return false;
