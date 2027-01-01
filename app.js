@@ -2,7 +2,7 @@
 const $app = document.getElementById('app');
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
-const VERSION = 9;
+const VERSION = 10;
 let busy = false, unlocked = false, hold = false, owed = false, away = false, locking = false;
 
 /* --- utilita' --- */

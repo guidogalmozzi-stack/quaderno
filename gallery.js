@@ -149,7 +149,8 @@ function bar(list) {
     const id = S.adding, add = [...S.sel]; await saveAlbums(S.albums.map(a => a.id === id ? { ...a, items: [...a.items, ...add] } : a)); S.adding = null; S.sel = null; S.tab = 'alb'; S.album = id; await home();
   }, 'main'), act('Annulla', () => { S.album = S.adding; S.adding = null; S.sel = null; S.tab = 'alb'; render(); }, '', false));
   else if (S.sel) {
-    b.append(act('Album', () => toAlbum([...S.sel])), act('Salva fuori', () => exportFiles([...S.sel].map(byId))));
+    const zip = n && [...S.sel].every(id => isZip(byId(id)));
+    b.append(zip ? act('Estrai', () => unzip([...S.sel].map(byId))) : act('Album', () => toAlbum([...S.sel])), act('Salva fuori', () => exportFiles([...S.sel].map(byId))));
     if (S.album) b.append(act('Togli', async () => { const s = S.sel; await saveAlbums(S.albums.map(a => a.id === S.album ? { ...a, items: a.items.filter(i => !s.has(i)) } : a)); S.sel = null; await home(); }));
     b.append(act('Elimina', () => removeFiles([...S.sel]), 'del'));
   } else for (const [k, t] of [['lib', 'Libreria'], ['alb', 'Album'], ['set', 'Impostazioni']]) {
@@ -285,7 +286,8 @@ function viewer(list, start) {
     if (k === 'image') {
       pg.replaceChildren(p('Apro…', 'mute'));
       try { const u = URL.createObjectURL(await wholeBlob(f)); if (s.off) return URL.revokeObjectURL(u); s.u = u; const im = el('img', { alt: base(f), draggable: false }); im.onerror = () => plain('Questo formato non si può mostrare. Usa «Salva fuori».'); im.src = u; pg.replaceChildren(im); } catch (e) { if (!s.off) plain(e.message); }
-    } else if (k === 'doc') plain('Per aprirlo usa «Salva fuori».');
+    } else if (isZip(f)) pg.replaceChildren(el('div', { className: 'card' }, p(base(f)), p('Il contenuto va in un album nuovo, sempre cifrato. Serve spazio libero almeno pari ai file estratti.', 'mute'), btn('Estrai', () => unzip([f]), 'main')));
+    else if (k === 'doc') plain('Per aprirlo usa «Salva fuori».');
     else {
       const m = el(k, { controls: true, preload: 'metadata' }); m.setAttribute('playsinline', ''); m.onerror = () => !s.off && plain('Questo formato non si può riprodurre. Usa «Salva fuori».');
       m.src = 'stream/' + f.id + (k === 'video' ? '#t=0.001' : '');   // cosi' iPhone mostra il primo fotogramma
@@ -297,7 +299,8 @@ function viewer(list, start) {
   const move = d => { const n = Math.max(0, Math.min(list.length - 1, i + d)); strip.scrollTo({ left: n * strip.clientWidth }); };
   const key = e => { if (document.querySelector('dialog[open]')) return; if (e.key === 'Escape') close(); if (e.key === 'ArrowRight') move(1); if (e.key === 'ArrowLeft') move(-1); };
   const fit = () => { strip.scrollLeft = i * strip.clientWidth; };
-  strip.addEventListener('scroll', () => { clearTimeout(tick); tick = setTimeout(() => { const n = Math.max(0, Math.min(list.length - 1, Math.round(strip.scrollLeft / strip.clientWidth))); if (n !== i) go(n); }, 90); });
+  v.addEventListener('chiudi', close);
+  strip.addEventListener('scroll', () => { clearTimeout(tick); tick = setTimeout(() => { if (!strip.clientWidth) return; const n = Math.max(0, Math.min(list.length - 1, Math.round(strip.scrollLeft / strip.clientWidth))); if (n !== i) go(n); }, 90); });
   v.append(el('header', {}, btn('‹ Indietro', close, 'small'), el('div', {}, ttl, sub)), strip, el('nav', {}, btn('Album', async () => { if (await toAlbum([list[i].id])) note2('Aggiunto all’album'); }), btn('Salva fuori', () => exportFiles([list[i]])), btn('Elimina', async () => { const f = list[i]; if (await removeFiles([f.id])) close(); }, 'del')));
   document.body.append(v); document.body.classList.add('full'); addEventListener('keydown', key); addEventListener('resize', fit); fit(); go(i);
 }
