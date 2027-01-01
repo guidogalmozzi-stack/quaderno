@@ -156,6 +156,7 @@ function bar(list) {
   } else for (const [k, t] of [['lib', 'Libreria'], ['alb', 'Album'], ['set', 'Impostazioni']]) {
     const x = el('button', { type: 'button', className: S.tab === k ? 'now' : '', onclick: () => { S.tab = k; S.album = null; render(); } }, t); if (S.tab === k) x.setAttribute('aria-current', 'page'); b.append(x);
   }
+  if (!S.sel && !S.adding) b.append(btn('Chiudi', lock, 'lock'));
   document.body.append(b);
   const c = document.getElementById('count'); if (c) c.textContent = S.sel ? (n ? files(n) + (n === 1 ? ' selezionato' : ' selezionati') : 'Tocca o trascina il dito') : files(list?.length || 0);
 }
@@ -196,8 +197,10 @@ function library() {
   current.paint(); return y;
 }
 /* file arrivati con il nome della cartella, prima che gli album fossero automatici */
+const skipped = () => { try { return JSON.parse(localStorage.getItem('sciolti')) || []; } catch { return []; } };      // solo codici casuali, niente nomi
+function skipLoose(ids) { try { localStorage.setItem('sciolti', JSON.stringify([...new Set([...skipped(), ...ids])])); } catch { } }      // album eliminato apposta: non riproporlo
 function loose() {
-  const used = new Set(S.albums.flatMap(a => a.items)), m = new Map();
+  const used = new Set([...S.albums.flatMap(a => a.items), ...skipped()]), m = new Map();
   for (const f of S.list) if (f.name.includes('/') && !used.has(f.id)) { const n = f.name.split('/')[0]; m.has(n) ? m.get(n).push(f.id) : m.set(n, [f.id]); }
   return m;
 }
@@ -206,23 +209,39 @@ function albumList() {
   const cards = S.albums.map(a => {
     const cover = a.items.map(byId).find(f => f?.th) || byId(a.items[0]);
     const t = el('button', { type: 'button', className: 'alb', onclick: () => { S.album = a.id; render(); } }, el('span', { className: 'tile' }, ph(cover)), el('strong', {}, a.name), el('span', { className: 'mute' }, files(a.items.length)));
+    press(t, () => albumMenu(a));
     if (cover) { const c = t.firstChild; c.dataset.id = cover.id; near.observe(c); } return t;
   });
   const y = screen(el('header', {}, el('div', {}, el('h1', {}, 'Album')), el('div', { className: 'acts' }, btn('Nuovo album', async () => { const id = await createAlbum([]); if (id) { S.album = id; render(); } }, 'small main'))),
     loose().size ? el('div', { className: 'card' }, p(`${files([...loose().values()].flat().length)} arrivati da ${loose().size === 1 ? 'una cartella' : nf.format(loose().size) + ' cartelle'} non sono in nessun album.`), btn(loose().size === 1 ? 'Crea l’album' : 'Crea un album per cartella', async () => {
       await saveAlbums([...S.albums, ...[...loose()].map(([n, items]) => { let free = n; for (let k = 2; S.albums.some(a => a.name === free); k++) free = n + ' ' + k; return { id: newId(), name: free, items }; })]); render();
     }, 'main')) : null,
+    cards.length ? p('Tieni premuto un album per rinominarlo o eliminarlo.', 'mute') : null,
     cards.length ? el('div', { className: 'albs' }, ...cards) : p('Nessun album. Un elemento può stare in più album senza occupare altro spazio.', 'mute'));
   bar(); return y;
+}
+async function albumMenu(a) {
+  const n = a.items.length, r = await sheet(a.name, [{ t: 'Rinomina', v: 'ren' }, { t: 'Elimina album', v: 'del', c: 'del' }], p(n ? `Eliminando l’album, ${n === 1 ? 'il suo file resta' : `i suoi ${nf.format(n)} file restano`} nella Libreria.` : 'L’album è vuoto.', 'mute'));
+  if (r === 'ren') { const t = await askName('Rinomina album', a.name); if (t) { await saveAlbums(S.albums.map(x => x.id === a.id ? { ...x, name: t } : x)); render(true); } }
+  if (r === 'del') {
+    await saveAlbums(S.albums.filter(x => x.id !== a.id)); skipLoose(a.items); S.album = null; await render(true); note2(n ? 'Album eliminato. I file sono nella Libreria.' : 'Album eliminato.');
+  }
+}
+/* tenere premuto un album (o clic destro) apre il suo menu; al rilascio non deve anche aprirlo */
+function press(t, f) {
+  let timer, x, y, fired = false; const run = () => { clearTimeout(timer); if (fired) return; fired = true; t.classList.remove('hold'); Promise.resolve(f()).catch(e => note(e.message)).finally(() => { fired = false; }); };
+  let held = false;
+  t.addEventListener('touchstart', e => { held = false; clearTimeout(timer); t.classList.remove('hold'); if (e.touches.length > 1) return; ({ clientX: x, clientY: y } = e.touches[0]); t.classList.add('hold'); timer = setTimeout(() => { held = true; run(); }, 450); }, { passive: true });
+  t.addEventListener('touchmove', e => { const o = e.touches[0]; if (Math.hypot(o.clientX - x, o.clientY - y) > 8) { clearTimeout(timer); t.classList.remove('hold'); } }, { passive: true });
+  t.addEventListener('touchend', e => { clearTimeout(timer); t.classList.remove('hold'); if (held && e.cancelable) e.preventDefault(); });
+  t.addEventListener('touchcancel', () => { clearTimeout(timer); t.classList.remove('hold'); });
+  t.addEventListener('contextmenu', e => { e.preventDefault(); held = true; run(); });
+  return t;
 }
 function albumView() {
   const a = S.albums.find(x => x.id === S.album), list = a.items.map(byId).filter(Boolean);
   current = grid(list, false);
-  const y = screen(btn('‹ Album', () => { S.album = null; S.sel = null; render(); }, 'small back'), head(a.name, list, btn('Aggiungi', () => { S.adding = a.id; S.sel = new Set(); S.tab = 'lib'; S.filter = 'all'; render(); }, 'small main'), btn('Altro', async () => {
-    const r = await sheet(a.name, [{ t: 'Rinomina', v: 'ren' }, { t: 'Elimina l’album (i file restano)', v: 'del', c: 'del' }]);
-    if (r === 'ren') { const n = await askName('Rinomina album', a.name); if (n) { await saveAlbums(S.albums.map(x => x.id === a.id ? { ...x, name: n } : x)); render(true); } }
-    if (r === 'del') { await saveAlbums(S.albums.filter(x => x.id !== a.id)); S.album = null; render(); }
-  }, 'small')), list.length ? current : p('Album vuoto. Tocca «Aggiungi» per scegliere gli elementi.', 'mute'));
+  const y = screen(btn('‹ Album', () => { S.album = null; S.sel = null; render(); }, 'small back'), head(a.name, list, btn('Aggiungi', () => { S.adding = a.id; S.sel = new Set(); S.tab = 'lib'; S.filter = 'all'; render(); }, 'small main'), btn('Altro', () => albumMenu(a), 'small')), list.length ? current : p('Album vuoto. Tocca «Aggiungi» per scegliere gli elementi.', 'mute'));
   current.paint(); return y;
 }
 async function settings() {
@@ -237,7 +256,7 @@ async function settings() {
     el('h2', {}, 'Con AirDrop'), btn('Importa pacchetti AirDrop', pickPacks), S.list.length ? btn('Invia tutto con AirDrop', () => sendPacks(outItems(), home, outAlbums(), () => call('packCode', [Pack.newCode()]))) : null,
     el('h2', {}, 'Sullo stesso Wi-Fi'), btn('Ricevi da Mac o da un altro iPhone', receiveScreen), S.list.length ? btn('Invia tutto a un altro iPhone', () => sendScreen(outItems(), home, null, outAlbums())) : null,
     el('h2', {}, 'Sicurezza'),
-    btn('Password sbagliate' + (S.tries.list.length ? ': ' + nf.format(S.tries.list.length) : ''), triesScreen), btn('Cambia password', pwScreen), btn('Chiudi il quaderno', lock), btn('Distruggi tutto', wipeScreen, 'del'), p('Il quaderno si chiude ogni volta che esci. Dopo 10 password sbagliate di fila si cancella tutto.', 'mute'), p('Versione ' + VERSION, 'mute'));
+    btn('Password sbagliate' + (S.tries.list.length ? ': ' + nf.format(S.tries.list.length) : ''), triesScreen), btn('Cambia password', pwScreen), btn('Distruggi tutto', wipeScreen, 'del'), p('Il quaderno si chiude ogni volta che esci. Se l’iPhone mostra il contenuto nell’anteprima delle app, tocca «Chiudi» prima di uscire. Dopo 10 password sbagliate di fila si cancella tutto.', 'mute'), p('Versione ' + VERSION, 'mute'));
   bar(); return y;
 }
 
@@ -301,7 +320,7 @@ function viewer(list, start) {
   const fit = () => { strip.scrollLeft = i * strip.clientWidth; };
   v.addEventListener('chiudi', close);
   strip.addEventListener('scroll', () => { clearTimeout(tick); tick = setTimeout(() => { if (!strip.clientWidth) return; const n = Math.max(0, Math.min(list.length - 1, Math.round(strip.scrollLeft / strip.clientWidth))); if (n !== i) go(n); }, 90); });
-  v.append(el('header', {}, btn('‹ Indietro', close, 'small'), el('div', {}, ttl, sub)), strip, el('nav', {}, btn('Album', async () => { if (await toAlbum([list[i].id])) note2('Aggiunto all’album'); }), btn('Salva fuori', () => exportFiles([list[i]])), btn('Elimina', async () => { const f = list[i]; if (await removeFiles([f.id])) close(); }, 'del')));
+  v.append(el('header', {}, btn('‹ Indietro', close, 'small'), el('div', {}, ttl, sub), btn('Chiudi', lock, 'small lock')), strip, el('nav', {}, btn('Album', async () => { if (await toAlbum([list[i].id])) note2('Aggiunto all’album'); }), btn('Salva fuori', () => exportFiles([list[i]])), btn('Elimina', async () => { const f = list[i]; if (await removeFiles([f.id])) close(); }, 'del')));
   document.body.append(v); document.body.classList.add('full'); addEventListener('keydown', key); addEventListener('resize', fit); fit(); go(i);
 }
 function note2(t) { note(t); const n = document.getElementById('note'); n.className = 'ok'; setTimeout(() => n.remove(), 2500); }

@@ -2,7 +2,7 @@
 const $app = document.getElementById('app');
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
-const VERSION = 10;
+const VERSION = 11;
 let busy = false, unlocked = false, hold = false, owed = false, away = false, locking = false;
 
 /* --- utilita' --- */
@@ -91,7 +91,8 @@ function progressCard(title) {
     bar.value = x.total ? x.bytes / x.total : 1;
     l1.textContent = `${gb(x.bytes)} di ${gb(x.total)}`;
     const v = (x.bytes - b0) / Math.max(1, now - t0) / 1000, r = v >= 10 ? Math.round(v) : Math.round(v * 10) / 10;
-    l2.textContent = `File ${x.idx + 1} di ${x.n}: ${x.name}` + (now - t0 > 3000 && v > 0 ? ` (${r ? nf.format(r) : 'meno di 0,1'} MB al secondo)` : '');
+    l2.textContent = `File ${x.idx + 1} di ${x.n}` + (unlocked ? '' : `: ${x.name}`) +        // sull'iPhone niente nomi: potrebbero restare nell'anteprima
+       (now - t0 > 3000 && v > 0 ? ` (${r ? nf.format(r) : 'meno di 0,1'} MB al secondo)` : '');
   } };
 }
 
@@ -140,7 +141,7 @@ function wipeScreen() {
   show(el('h1', {}, 'Distruggi tutto'), p('Cancella per sempre tutti i file e libera lo spazio. Non serve la password e nessun file viene mostrato.'),
     el('div', { className: 'card' }, el('label', { htmlFor: 'w' }, 'Per confermare scrivi DISTRUGGI'), a, btn('Distruggi per sempre', async () => {
       if (a.value.trim().toUpperCase() !== 'DISTRUGGI') throw new Error('Scrivi DISTRUGGI per confermare');
-      const u = await call('wipe'); if (u.entries) throw new Error('Non tutto è stato cancellato: riprova');
+      const u = await call('wipe'); localStorage.removeItem('sciolti'); if (u.entries) throw new Error('Non tutto è stato cancellato: riprova');
       show(el('h1', {}, 'Tutto distrutto'), p('Dati rimasti nel quaderno: ' + exact(u.disk) + '.', 'ok'), btn('Ricomincia', () => location.reload()));
     }, 'del')), btn('Annulla', () => location.reload()));
 }
@@ -246,9 +247,23 @@ function macHome() {
 addEventListener('beforeunload', e => { if (busy) e.preventDefault(); });
 /* Blocco immediato quando si esce. Un'attivita' in corso finisce, poi si blocca (owed).
    hold: e' aperta una finestra dell'iPhone (scelta foto, condivisione), che non e' un'uscita. */
+const cover = () => document.documentElement.classList.add('cover');
+const uncover = () => { if (!locking) document.documentElement.classList.remove('cover'); };
+/* iOS fotografa l'app per il selettore e non avvisa la pagina in tempo: quando arriva 'hidden' il disegno e' gia' fermo.
+   L'unico segnale che puo' arrivare prima e' il dito: il gesto per uscire parte sempre dal bordo in basso.
+   Si copre appena il dito tocca li'; se il sistema prende il gesto (touchcancel) resta coperto fino al tocco successivo. */
+let edge = false, eat = 0;
+addEventListener('click', e => { if (Date.now() - eat < 700) { eat = 0; e.stopPropagation(); e.preventDefault(); } }, true);   // il tocco che scopre non deve premere cio' che sta sotto
+addEventListener('touchstart', e => {
+  if (!unlocked || e.touches.length !== 1) return;
+  eat = document.documentElement.classList.contains('cover') ? Date.now() : 0;
+  edge = e.touches[0].clientY > innerHeight - 34; edge ? cover() : uncover();
+}, { capture: true, passive: true });
+addEventListener('touchend', () => { if (edge) { edge = false; uncover(); } }, { capture: true, passive: true });
+addEventListener('touchcancel', () => { edge = false; }, { capture: true, passive: true });
 async function lock() {
   if (locking) return; locking = true; unlocked = false;
-  document.documentElement.classList.add('cover');
+  cover();
   for (const m of document.querySelectorAll('video,audio')) m.pause();
   await Promise.race([call('shut').catch(() => { }), new Promise(r => setTimeout(r, 1500))]);
   location.reload();
@@ -256,6 +271,7 @@ async function lock() {
 let hid = 0; document.addEventListener('visibilitychange', () => {
   if (document.hidden) away = true;
   if (!unlocked) return;
+  document.hidden ? cover() : uncover();
   if (document.hidden) { hid = Date.now(); if (busy) owed = true; else if (!hold) lock(); }
   else if (hold && !busy && hid && Date.now() - hid > 120000) lock();
 });
