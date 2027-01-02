@@ -2,7 +2,7 @@
 const $app = document.getElementById('app');
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
-const VERSION = 12;
+const VERSION = 13;
 let busy = false, unlocked = false, hold = false, owed = false, away = false, locking = false;
 
 /* --- utilita' --- */
@@ -111,7 +111,7 @@ async function start() {
 async function gate() {
   const s = await call('status');
   if (s.exists) return lockScreen(s);
-  if (s.leftovers) return show(el('h1', {}, 'Quaderno'), p('Ci sono dati che non si possono più aprire. Occupano ' + gb(s.disk) + '.'), btn('Distruggi e ricomincia', wipeScreen, 'del'));
+  if (s.leftovers) return show(el('h1', {}, 'Quaderno'), p('Ci sono dati che non si possono più aprire. Occupano ' + gb((await call('usage')).disk) + '.'), btn('Distruggi e ricomincia', wipeScreen, 'del'));
   const a = secret('k1'), b = secret('k2');
   show(el('h1', {}, 'Crea il quaderno'), 
     el('div', { className: 'card' }, el('label', { htmlFor: 'k1' }, 'Password (almeno 12 caratteri)'), a, el('label', { htmlFor: 'k2' }, 'Ripeti la password'), b,
@@ -150,9 +150,10 @@ function lockScreen(s) {
     if (r.wrong) { paint(r); wrongPassword(); throw new Error('Password sbagliata'); }
     if (r.wait > 0) return paint(r);
     unlocked = true; if (away) return lock();       // uscito mentre si apriva
-    await protection(true); await home(); if (r.unreadable) note(`${files(r.unreadable)} non si può leggere. Non ho cancellato nulla.`); };
+    await protection(true); await home(); call('reindex').catch(() => { }); if (r.unreadable) note(`${files(r.unreadable)} non si può leggere. Non ho cancellato nulla.`); };
+  const size = p('', 'mute'); call('weigh').then(d => { if (d !== null) size.textContent = 'Occupa ' + gb(d) + '.'; }).catch(() => { });
   form.append(btn('Apri', go, 'main')); paint(s);
-  show(el('h1', {}, 'Quaderno chiuso'), form, pause, p('Occupa ' + gb(s.disk) + '.', 'mute'));
+  show(el('h1', {}, 'Quaderno chiuso'), form, pause, size);
   a.addEventListener('keydown', e => e.key === 'Enter' && go().catch(x => note(x.message)));
 }
 function wipeScreen() {

@@ -123,23 +123,36 @@ async function unseal(id, label, rec) {
 }
 
 /* --- file --- */
+/* 'ix' e' solo una copia cifrata, in un pezzo unico, delle schede .m e .d: leggerne una invece di migliaia rende rapida l'apertura.
+   Comanda sempre quello che c'e' sul disco: le schede non presenti nella copia si leggono una per una, e se la copia manca o e' rovinata si rifa'. */
+let stale = false;
+async function pool(list, f, n = 24) { let i = 0; await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (i < list.length) await f(list[i++]); })); }
+async function readIndex() {
+  try { const b = await readSmall('ix'); return new Map(b ? JSON.parse(td.decode(await unseal('indice', 'i', b))) : []); } catch { return new Map(); }
+}
+async function writeIndex() {
+  await writeSmall('ix', await seal('indice', 'i', te.encode(JSON.stringify([...files.values()].map(({ th, ...f }) => [f.id, f]))))); stale = false;
+}
 async function load() {
   files.clear();
   const names = [];
-  for await (const [n] of (await root()).entries()) names.push(n);
-  const has = new Set(names);
-  let unreadable = 0;
-  for (const n of names) if (n.endsWith('.m')) {
-    const id = n.slice(0, -2);
+  for await (const n of (await root()).keys()) names.push(n);
+  const has = new Set(names), ids = names.filter(n => n.endsWith('.m')).map(n => n.slice(0, -2)), ix = has.has('ix') ? await readIndex() : new Map(), got = new Map();
+  let unreadable = 0; stale = ix.size !== ids.length;
+  await pool(ids, async id => {
+    const c = ix.get(id), d = has.has(id + '.d'), th = has.has(id + '.t');
+    if (c && c.id === id && !!c.done === d) return void got.set(id, { ...c, th });
+    stale = true;
     try {
-      const m = JSON.parse(td.decode(await unseal(id, 'm', await readSmall(n))));
-      const f = { id, ...m, done: false, chain: null, th: has.has(id + '.t') };
-      if (has.has(id + '.d')) {
+      const m = JSON.parse(td.decode(await unseal(id, 'm', await readSmall(id + '.m'))));
+      const f = { id, ...m, done: false, chain: null, th };
+      if (d) {
         try { f.chain = td.decode(await unseal(id, 'd', await readSmall(id + '.d'))); f.done = true; } catch { /* resta incompleto */ }
       }
-      files.set(id, f);
+      got.set(id, f);
     } catch { unreadable++; }
-  }
+  });
+  for (const id of ids) if (got.has(id)) files.set(id, got.get(id));
   if (!await loadAlbums(has)) unreadable++;
   return unreadable;
 }
@@ -200,9 +213,16 @@ async function readChunk(id, i) {
   if ((await handle(id)).read(rec, { at: i * REC }) !== len) throw new Error('Blocco mancante');
   return unseal(id, i, rec);
 }
+let hurry = false;
+async function weigh() {
+  let disk = 0; hurry = false; const hs = []; for await (const h of (await root()).values()) hs.push(h);
+  await pool(hs, async h => { if (!hurry) disk += (await h.getFile()).size; }, 8);
+  return hurry ? null : disk;
+}
 async function usage() {
   let disk = 0, n = 0;
-  for await (const [, h] of (await root()).entries()) { disk += (await h.getFile()).size; n++; }
+  const hs = []; for await (const h of (await root()).values()) hs.push(h);
+  await pool(hs, async h => { const z = (await h.getFile()).size; disk += z; n++; });
   let content = 0, done = 0;
   for (const f of files.values()) if (f.done) { content += f.size; done++; }
   const est = await navigator.storage.estimate().catch(() => ({}));
@@ -247,7 +267,7 @@ const ops = {
     for (const k of list) { const f = by.get(k); out.push(!f ? 0 : f.done ? -1 : Math.floor((await handle(f.id)).getSize() / REC)); }
     return out;
   },
-  async status() { const u = await usage(); return { exists: (await headers()).length > 0, leftovers: u.entries, disk: u.disk, ...await waiting().catch(() => ({ left: MAX, wait: 0, net: true, next: 0 })) }; },
+  async status() { let any = false; for await (const _ of (await root()).keys()) { any = true; break; } return { exists: (await headers()).length > 0, leftovers: any, ...await waiting().catch(() => ({ left: MAX, wait: 0, net: true, next: 0 })) }; },
   waiting,
   async create(pw) {
     if ((await usage()).entries) throw new Error('Ci sono ancora dati vecchi: distruggili prima');
@@ -256,6 +276,7 @@ const ops = {
     await useMaster(raw); await guardOpen().catch(() => { });
   },
   async unlock(pw) {
+    hurry = true;
     const hs = await headers();
     if (!hs.length) throw new Error('Nessun quaderno');
     // due intestazioni solo se un cambio password e' stato interrotto: vale quella che si apre
@@ -327,6 +348,7 @@ const ops = {
       await rm(id + '.d'); await rm(id + '.t'); await rm(id + '.b'); await rm(id + '.m');
       files.delete(id); keys.delete(id);
     }
+    if (await readSmall('ix')) await writeIndex().catch(() => rm('ix'));          // i nomi dei file eliminati non restano nemmeno qui
     if (albums.some(a => a.items.some(id => !files.has(id)))) {
       for (const a of albums) a.items = a.items.filter(id => files.has(id));
       await storeAlbums();
@@ -335,10 +357,11 @@ const ops = {
   /* anteprima: cifrata con la chiave del suo file */
   async thumb(id) { const f = need(id); if (!f.th) return null; try { return await unseal(id, 't', await readSmall(id + '.t')); } catch { f.th = false; return null; } },
   async setThumb(id, buf) { const f = need(id); await writeSmall(id + '.t', await seal(id, 't', buf)); f.th = true; },
+  async reindex() { if (master && stale) await writeIndex(); },
   albums() { return albums; },
   async setAlbums(list) {
     const old = albums;
-    albums = list.map(a => ({ ...(a.from ? { from: String(a.from) } : {}), id: String(a.id), name: String(a.name).slice(0, 100), items: [...new Set(a.items)].filter(id => files.has(id)) }));
+    albums = list.map(a => ({ ...(a.from ? { from: String(a.from) } : {}), ...(a.also?.length ? { also: [...new Set(a.also.map(String))] } : {}), id: String(a.id), name: String(a.name).slice(0, 100), items: [...new Set(a.items)].filter(id => files.has(id)) }));
     try { await storeAlbums(); } catch (e) { albums = old; throw e; }
     return albums;
   },
@@ -348,7 +371,7 @@ const ops = {
     name = String(name).slice(0, 90) || 'Album';
     const byKey = new Map([...files.values()].filter(f => f.done).map(f => [f.key, f.id]));
     const ids = keysIn.map(k => byKey.get(k)).filter(Boolean);
-    let a = albums.find(x => from ? x.from === from || 'album:' + x.id === from : x.name === name);
+    let a = albums.find(x => from ? x.from === from || 'album:' + x.id === from || x.also?.includes(from) : x.name === name);
     if (!a) {
       if (keysIn.length && !ids.length) return;
       let free = name; if (from) for (let n = 2; albums.some(x => x.name === free); n++) free = name + ' ' + n;
@@ -400,6 +423,7 @@ const ops = {
 let q = Promise.resolve();
 onmessage = e => {
   const { id, op, args } = e.data;
+  if (op === 'weigh') return void weigh().catch(() => null).then(r => postMessage({ id, r }));       // fuori dalla coda: non deve far aspettare l'apertura
   q = q.then(async () => {
     try {
       const r = await ops[op](...args);

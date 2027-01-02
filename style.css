@@ -69,3 +69,4 @@ body.full{overflow:hidden}
 .alb{-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;touch-action:manipulation;transition:transform .2s}.alb.hold{transform:scale(.96)}
 #bar .lock{border-left:1px solid var(--line);border-radius:0}#bar button{font-size:.88rem}#viewer header .lock{margin-left:auto}
 .grp{max-height:45vh;overflow-y:auto}.grp div{display:flex;align-items:center;gap:12px;justify-content:space-between;padding:6px 0}.grp span{min-width:0;overflow-wrap:anywhere}.grp small{display:block}.grp button{margin:0;flex:none;width:auto}
+.alb.none .tile{outline:2px dashed var(--line);outline-offset:-2px}.alb.none .tile.on{outline:3px solid var(--acc);outline-offset:-3px}

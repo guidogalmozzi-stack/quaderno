@@ -5,7 +5,7 @@ const base = f => f.name.split('/').pop();
 const ext = f => (/\.([^.]{1,5})$/.exec(f.name) || [, ''])[1].toLowerCase();
 const typeOf = f => f.type || EXT[ext(f)] || 'application/octet-stream';
 const kind = f => { const t = typeOf(f).split('/')[0]; return t === 'image' || t === 'video' || t === 'audio' ? t : 'doc'; };
-const S = { tab: 'lib', filter: 'all', album: null, list: [], albums: [], sel: null, adding: null };
+const S = { tab: 'lib', filter: 'all', album: null, list: [], albums: [], sel: null, adding: null, mix: null };
 const byId = id => S.list.find(f => f.id === id);
 const time = s => { s = Math.round(s); const m = Math.floor(s / 60), h = Math.floor(m / 60); return (h ? h + ':' + String(m % 60).padStart(2, '0') : m) + ':' + String(s % 60).padStart(2, '0'); };
 
@@ -148,15 +148,16 @@ function bar(list) {
   if (S.adding) b.append(act(n ? `Aggiungi ${n}` : 'Aggiungi', async () => {
     const id = S.adding, add = [...S.sel]; await saveAlbums(S.albums.map(a => a.id === id ? { ...a, items: [...a.items, ...add] } : a)); S.adding = null; S.sel = null; S.tab = 'alb'; S.album = id; await home();
   }, 'main'), act('Annulla', () => { S.album = S.adding; S.adding = null; S.sel = null; S.tab = 'alb'; render(); }, '', false));
+  else if (S.mix) b.append(act(S.mix.size > 1 ? `Porta ${S.mix.size} album in…` : 'Porta in…', () => pour([...S.mix]), 'main', !S.mix.size), act('Annulla', () => { S.mix = null; render(true); }, '', false));
   else if (S.sel) {
     const zip = n && [...S.sel].every(id => isZip(byId(id)));
     b.append(zip ? act('Estrai', () => unzip([...S.sel].map(byId))) : act('Album', () => toAlbum([...S.sel])), act('Salva fuori', () => exportFiles([...S.sel].map(byId))));
-    if (S.album) b.append(act('Togli', async () => { const s = S.sel; await saveAlbums(S.albums.map(a => a.id === S.album ? { ...a, items: a.items.filter(i => !s.has(i)) } : a)); S.sel = null; await home(); }));
+    if (S.album && S.album !== NONE) b.append(act('Togli', async () => { const s = S.sel; await saveAlbums(S.albums.map(a => a.id === S.album ? { ...a, items: a.items.filter(i => !s.has(i)) } : a)); S.sel = null; await home(); }));
     b.append(act('Elimina', () => removeFiles([...S.sel]), 'del'));
   } else for (const [k, t] of [['lib', 'Libreria'], ['alb', 'Album'], ['set', 'Impostazioni']]) {
     const x = el('button', { type: 'button', className: S.tab === k ? 'now' : '', onclick: () => { S.tab = k; S.album = null; render(); } }, t); if (S.tab === k) x.setAttribute('aria-current', 'page'); b.append(x);
   }
-  if (!S.sel && !S.adding) b.append(btn('Chiudi', lock, 'lock'));
+  if (!S.sel && !S.adding && !S.mix) b.append(btn('Chiudi', lock, 'lock'));
   document.body.append(b);
   const c = document.getElementById('count'); if (c) c.textContent = S.sel ? (n ? files(n) + (n === 1 ? ' selezionato' : ' selezionati') : 'Tocca o trascina il dito') : files(list?.length || 0);
 }
@@ -177,7 +178,7 @@ async function home() {
   if (owed) return lock();
   S.list = (await call('list')).filter(f => f.done).sort((a, b) => (b.mtime || 0) - (a.mtime || 0) || a.name.localeCompare(b.name, 'it', { numeric: true }));
   S.albums = await call('albums'); S.tries = await call('tries'); S.expect = await call('expect'); S.prot = await protection(false);
-  if (S.album && !S.albums.some(a => a.id === S.album)) S.album = null;
+  if (S.album && !shelves().some(a => a.id === S.album)) S.album = null;
   await render(true); thumbLoop();
 }
 async function render(keep) {
@@ -204,24 +205,49 @@ function loose() {
   for (const f of S.list) if (f.name.includes('/') && !used.has(f.id)) { const n = f.name.split('/')[0]; m.has(n) ? m.get(n).push(f.id) : m.set(n, [f.id]); }
   return m;
 }
+/* «Nessun album» non e' un album salvato: e' l'elenco di cio' che non sta in nessun altro, e sparisce quando e' vuoto */
+const NONE = 'nessuno';
+function noAlbum() {
+  const used = new Set(S.albums.flatMap(a => a.items)), items = S.list.filter(f => !used.has(f.id)).map(f => f.id);
+  return items.length ? { id: NONE, name: 'Nessun album', items } : null;
+}
+const shelves = () => [noAlbum(), ...S.albums].filter(Boolean);
 function albumList() {
-  near.disconnect(); current = null; remake = null;
-  const cards = S.albums.map(a => {
-    const cover = a.items.map(byId).find(f => f?.th) || byId(a.items[0]);
-    const t = el('button', { type: 'button', className: 'alb', onclick: () => { S.album = a.id; render(); } }, el('span', { className: 'tile' }, ph(cover)), el('strong', {}, a.name), el('span', { className: 'mute' }, files(a.items.length)));
-    press(t, () => albumMenu(a));
-    if (cover) { const c = t.firstChild; c.dataset.id = cover.id; near.observe(c); } return t;
+  near.disconnect(); current = null; remake = null; const all = shelves();
+  const cards = all.map(a => {
+    const cover = a.items.map(byId).find(f => f?.th) || byId(a.items[0]), box = el('span', { className: 'tile' }, ph(cover), el('span', { className: 'ck' }));
+    const t = el('button', { type: 'button', className: a.id === NONE ? 'alb none' : 'alb', onclick: () => { if (!S.mix) { S.album = a.id; return render(); } S.mix.has(a.id) ? S.mix.delete(a.id) : S.mix.add(a.id); mark(); bar(); } }, box, el('strong', {}, a.name), el('span', { className: 'mute' }, files(a.items.length)));
+    const mark = () => { const on = S.mix.has(a.id); box.classList.toggle('on', on); box.setAttribute('aria-pressed', on); t.setAttribute('aria-pressed', on); };
+    if (S.mix) mark(); else press(t, () => albumMenu(a));
+    if (cover) { box.dataset.id = cover.id; near.observe(box); } return t;
   });
-  const y = screen(el('header', {}, el('div', {}, el('h1', {}, 'Album')), el('div', { className: 'acts' }, btn('Nuovo album', async () => { const id = await createAlbum([]); if (id) { S.album = id; render(); } }, 'small main'))),
-    loose().size ? el('div', { className: 'card' }, p(`${files([...loose().values()].flat().length)} arrivati da ${loose().size === 1 ? 'una cartella' : nf.format(loose().size) + ' cartelle'} non sono in nessun album.`), btn(loose().size === 1 ? 'Crea l’album' : 'Crea un album per cartella', async () => {
+  const y = screen(el('header', {}, el('div', {}, el('h1', {}, S.mix ? 'Scegli gli album' : 'Album')), S.mix ? null : el('div', { className: 'acts' }, all.length > 1 ? btn('Unisci', () => { S.mix = new Set(); render(true); }, 'small') : null, btn('Nuovo album', async () => { const id = await createAlbum([]); if (id) { S.album = id; render(); } }, 'small main'))),
+    !S.mix && loose().size ? el('div', { className: 'card' }, p(`${files([...loose().values()].flat().length)} arrivati da ${loose().size === 1 ? 'una cartella' : nf.format(loose().size) + ' cartelle'} non sono in nessun album.`), btn(loose().size === 1 ? 'Crea l’album' : 'Crea un album per cartella', async () => {
       await saveAlbums([...S.albums, ...[...loose()].map(([n, items]) => { let free = n; for (let k = 2; S.albums.some(a => a.name === free); k++) free = n + ' ' + k; return { id: newId(), name: free, items }; })]); render();
     }, 'main')) : null,
-    cards.length ? p('Tieni premuto un album per rinominarlo o eliminarlo.', 'mute') : null,
-    cards.length ? el('div', { className: 'albs' }, ...cards) : p('Nessun album. Un elemento può stare in più album senza occupare altro spazio.', 'mute'));
+    cards.length ? p(S.mix ? 'Tocca quelli da mettere insieme, poi «Porta in…».' : 'Tieni premuto un album per spostarne il contenuto, rinominarlo o eliminarlo.', 'mute') : null,
+    cards.length ? el('div', { className: 'albs' }, ...cards) : p('Ancora nessun album. Un elemento può stare in più album senza occupare altro spazio.', 'mute'));
   bar(); return y;
 }
+/* riversa uno o piu' album in un altro: un'unica scrittura, quindi o riesce tutta o non cambia nulla.
+   'also' ricorda gli invii di origine: un invio ripreso dopo continua nell'album di arrivo. */
+async function pour(ids) {
+  const src = shelves().filter(a => ids.includes(a.id)), one = src.length === 1, rest = S.albums.filter(a => !one || a.id !== src[0].id);
+  const to = await sheet(one ? `Porta il contenuto di «${src[0].name}» in` : `Porta ${src.length} album in`, [{ t: 'Nuovo album', v: 'new', c: 'main' }, ...rest.map(a => ({ t: `${a.name} (${files(a.items.length)})`, v: a.id }))]); if (!to) return false;
+  const name = to === 'new' ? await askName('Nuovo album') : S.albums.find(a => a.id === to).name; if (!name) return false;
+  const gone = src.filter(a => a.id !== to && a.id !== NONE), add = [...new Set(src.filter(a => a.id !== to).flatMap(a => a.items))];
+  const say = gone.length === 1 ? `L’album «${gone[0].name}» sparisce.` : gone.length ? `Spariscono ${gone.length} album: ${gone.map(a => `«${a.name}»`).join(', ')}.` : '';
+  if (!await sheet(`Portare ${files(add.length)} in «${name}»?`, [{ t: 'Sì, porta tutto', v: 1, c: 'main' }], p(say + ' Nessun file viene cancellato.', 'mute'))) return false;
+  const out = new Set(gone.map(a => a.id)), also = gone.flatMap(a => [a.from, 'album:' + a.id, ...(a.also || [])]).filter(Boolean);
+  const join = a => ({ ...a, items: [...a.items, ...add], also: [...(a.also || []), ...also] });
+  await saveAlbums(to === 'new' ? [...S.albums.filter(a => !out.has(a.id)), join({ id: newId(), name, items: [] })] : S.albums.filter(a => !out.has(a.id)).map(a => a.id === to ? join(a) : a));
+  S.mix = null; S.album = null; await render(true); note2(`Fatto: ${files(add.length)} in «${name}».`); return true;
+}
 async function albumMenu(a) {
-  const n = a.items.length, r = await sheet(a.name, [{ t: 'Rinomina', v: 'ren' }, { t: 'Elimina album', v: 'del', c: 'del' }], p(n ? `Eliminando l’album, ${n === 1 ? 'il suo file resta' : `i suoi ${nf.format(n)} file restano`} nella Libreria.` : 'L’album è vuoto.', 'mute'));
+  const n = a.items.length, move = n ? [{ t: 'Porta tutto in un altro album', v: 'move' }] : [];
+  if (a.id === NONE) { if (await sheet(a.name, move, p('Qui ci sono i file che non stanno in nessun album. Quando non ce ne sono più, sparisce.', 'mute'))) await pour([a.id]); return; }
+  const r = await sheet(a.name, [...move, { t: 'Rinomina', v: 'ren' }, { t: 'Elimina album', v: 'del', c: 'del' }], p(n ? `Eliminando l’album, ${n === 1 ? 'il suo file resta' : `i suoi ${nf.format(n)} file restano`} nella Libreria.` : 'L’album è vuoto.', 'mute'));
+  if (r === 'move') await pour([a.id]);
   if (r === 'ren') { const t = await askName('Rinomina album', a.name); if (t) { await saveAlbums(S.albums.map(x => x.id === a.id ? { ...x, name: t } : x)); render(true); } }
   if (r === 'del') {
     await saveAlbums(S.albums.filter(x => x.id !== a.id)); skipLoose(a.items); S.album = null; await render(true); note2(n ? 'Album eliminato. I file sono nella Libreria.' : 'Album eliminato.');
@@ -239,9 +265,9 @@ function press(t, f) {
   return t;
 }
 function albumView() {
-  const a = S.albums.find(x => x.id === S.album), list = a.items.map(byId).filter(Boolean);
+  const a = shelves().find(x => x.id === S.album); if (!a) { S.album = null; return albumList(); } const list = a.items.map(byId).filter(Boolean);
   current = grid(list, false);
-  const y = screen(btn('‹ Album', () => { S.album = null; S.sel = null; render(); }, 'small back'), head(a.name, list, btn('Aggiungi', () => { S.adding = a.id; S.sel = new Set(); S.tab = 'lib'; S.filter = 'all'; render(); }, 'small main'), btn('Altro', () => albumMenu(a), 'small')), list.length ? current : p('Album vuoto. Tocca «Aggiungi» per scegliere gli elementi.', 'mute'));
+  const y = screen(btn('‹ Album', () => { S.album = null; S.sel = null; render(); }, 'small back'), head(a.name, list, a.id === NONE ? null : btn('Aggiungi', () => { S.adding = a.id; S.sel = new Set(); S.tab = 'lib'; S.filter = 'all'; render(); }, 'small main'), btn('Altro', () => albumMenu(a), 'small')), list.length ? current : p('Album vuoto. Tocca «Aggiungi» per scegliere gli elementi.', 'mute'));
   current.paint(); return y;
 }
 async function settings() {
