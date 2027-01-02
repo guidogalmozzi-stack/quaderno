@@ -64,12 +64,40 @@ async function unwrap(h, pw) {
   try { return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, k, wrap)); }
   catch (e) { throw e.name === 'OperationError' ? Object.assign(new Error('Password sbagliata'), { wrong: true }) : e; }
 }
-/* errori di fila: un solo byte riscritto sul posto, cosi' resta anche chiudendo l'app o a spazio esaurito */
-const MAX = 10;
-async function wrongCount() { const b = await readSmall('tc'); return b?.length && b[0] <= MAX ? b[0] : 0; }
-async function setWrong(n) {
+/* errori di fila, riscritti sul posto: resistono alla chiusura dell'app e allo spazio esaurito.
+   'tc' = errori (1 byte), attesa che manca in ms, ora del server a cui si riferisce (0 = non nota).
+   L'attesa si misura con l'ora del server e non con l'orologio del telefono, che chiunque puo' spostare;
+   senza rete conta solo il tempo passato con l'app aperta. */
+const MAX = 10, HOUR = 3600000, WAIT = { 5: 3 * HOUR, 6: 6 * HOUR, 7: 12 * HOUR, 8: 24 * HOUR, 9: 48 * HOUR };
+let tick = performance.now();
+async function wrongRead() {
+  const b = await readSmall('tc'), n = b?.length && b[0] <= MAX ? b[0] : 0, max = WAIT[n] || 0;
+  if (!max || b.length < 17) return { n, wait: 0, ref: 0 };          // un solo byte: errori contati prima delle attese
+  const d = new DataView(b.buffer, b.byteOffset), wait = d.getFloat64(1), ref = d.getFloat64(9);
+  return { n, wait: wait >= 0 && wait <= max ? wait : max, ref: ref > 0 && ref < 1e14 ? ref : 0 };
+}
+async function setWrong(n, wait = WAIT[n] || 0, ref = 0) {
+  const b = new Uint8Array(17), d = new DataView(b.buffer); b[0] = n; d.setFloat64(1, wait); d.setFloat64(9, ref);
   const h = await (await (await root()).getFileHandle('tc', { create: true })).createSyncAccessHandle();
-  try { if (h.write(new Uint8Array([n]), { at: 0 }) !== 1) throw new DOMException('Spazio esaurito', 'QuotaExceededError'); h.flush(); } finally { h.close(); }
+  try { if (h.write(b, { at: 0 }) < 1) throw new DOMException('Spazio esaurito', 'QuotaExceededError'); h.flush(); } finally { h.close(); }
+  tick = performance.now();
+}
+async function serverTime() {
+  try {
+    const r = await fetch('manifest.webmanifest?ora=' + hex(rnd(8)), { method: 'HEAD', cache: 'no-store', signal: AbortSignal.timeout(5000) });
+    return Date.parse(r.headers.get('date')) || 0;
+  } catch { return 0; }
+}
+/* aggiorna e restituisce l'attesa che manca */
+async function waiting() {
+  let { n, wait, ref } = await wrongRead(), net = true;
+  if (wait > 0) {
+    const now = await serverTime(), open = Math.max(0, performance.now() - tick); net = !!now;
+    wait = Math.max(0, wait - (now && ref ? Math.max(0, now - ref) : open));
+    ref = now ? Math.max(now, ref) : ref && ref + open;
+    await setWrong(n, wait, ref).catch(() => { });
+  }
+  return { left: MAX - n, wait, net, next: WAIT[n + 1] || 0 };
 }
 async function useMaster(raw) {
   master = await crypto.subtle.importKey('raw', raw, 'HKDF', false, ['deriveKey']);
@@ -219,7 +247,8 @@ const ops = {
     for (const k of list) { const f = by.get(k); out.push(!f ? 0 : f.done ? -1 : Math.floor((await handle(f.id)).getSize() / REC)); }
     return out;
   },
-  async status() { const u = await usage(); return { exists: (await headers()).length > 0, leftovers: u.entries, disk: u.disk, left: MAX - await wrongCount().catch(() => 0) }; },
+  async status() { const u = await usage(); return { exists: (await headers()).length > 0, leftovers: u.entries, disk: u.disk, ...await waiting().catch(() => ({ left: MAX, wait: 0, net: true, next: 0 })) }; },
+  waiting,
   async create(pw) {
     if ((await usage()).entries) throw new Error('Ci sono ancora dati vecchi: distruggili prima');
     const raw = rnd(32);
@@ -233,12 +262,15 @@ const ops = {
     let raw, used, other = null, before = null, n = 0;
     // il tentativo si segna prima della verifica: chiudere l'app a meta' non lo annulla.
     // Se il contatore non funziona, la password giusta deve aprire lo stesso.
-    try { before = await wrongCount(); n = Math.min(MAX, before + 1); await setWrong(n); } catch { /* vedi sopra */ }
+    try {
+      const w = await waiting(); if (w.wait > 0) return w;          // durante l'attesa non si verifica nessuna password
+      before = MAX - w.left; n = Math.min(MAX, before + 1); await setWrong(n);
+    } catch { /* vedi sopra */ }
     for (const h of hs) { try { raw = await unwrap(h, pw); used = h; break; } catch (e) { if (!e.wrong) other = e; } }
-    if (!raw && other) { if (before !== null) await setWrong(before).catch(() => { }); throw other; }
+    if (!raw && other) { if (before !== null) await setWrong(before, 0).catch(() => { }); throw other; }
     if (!raw) {
       if (n >= MAX) { await ops.wipe(); return { wrong: true, wiped: true }; }
-      return { wrong: true, left: MAX - n };
+      return { wrong: true, left: MAX - n, wait: 0, net: true, next: 0, ...await waiting().catch(() => ({})) };
     }
     await setWrong(0).catch(() => { });
     for (const h of hs) if (h !== used) await rm(h.n);

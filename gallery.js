@@ -256,7 +256,7 @@ async function settings() {
     el('h2', {}, 'Con AirDrop'), btn('Importa pacchetti AirDrop', pickPacks), S.list.length ? btn('Invia tutto con AirDrop', () => sendPacks(outItems(), home, outAlbums(), () => call('packCode', [Pack.newCode()]))) : null,
     el('h2', {}, 'Sullo stesso Wi-Fi'), btn('Ricevi da Mac o da un altro iPhone', receiveScreen), S.list.length ? btn('Invia tutto a un altro iPhone', () => sendScreen(outItems(), home, null, outAlbums())) : null,
     el('h2', {}, 'Sicurezza'),
-    btn('Password sbagliate' + (S.tries.list.length ? ': ' + nf.format(S.tries.list.length) : ''), triesScreen), btn('Cambia password', pwScreen), btn('Distruggi tutto', wipeScreen, 'del'), p('Il quaderno si chiude ogni volta che esci. Se l’iPhone mostra il contenuto nell’anteprima delle app, tocca «Chiudi» prima di uscire. Dopo 10 password sbagliate di fila si cancella tutto.', 'mute'), p('Versione ' + VERSION, 'mute'));
+    btn('Password sbagliate' + (S.tries.list.length ? ': ' + nf.format(S.tries.list.length) : ''), triesScreen), btn('Cambia password', pwScreen), btn('Distruggi tutto', wipeScreen, 'del'), p('Il quaderno si chiude ogni volta che esci. Se l’iPhone mostra il contenuto nell’anteprima delle app, tocca «Chiudi» prima di uscire. Dopo 5 password sbagliate di fila bisogna aspettare sempre di più, da 3 a 48 ore; alla decima si cancella tutto.', 'mute'), p('Versione ' + VERSION, 'mute'));
   bar(); return y;
 }
 

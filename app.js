@@ -2,7 +2,7 @@
 const $app = document.getElementById('app');
 const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
-const VERSION = 11;
+const VERSION = 12;
 let busy = false, unlocked = false, hold = false, owed = false, away = false, locking = false;
 
 /* --- utilita' --- */
@@ -43,9 +43,9 @@ async function protection(request) {
 async function hashKey(s) { return [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].map(x => x.toString(16).padStart(2, '0')).join(''); }
 async function fromFiles(list) {
   const out = []; let skipped = 0;
-  for (const f of list) {
-    if (f.name === '.DS_Store') { skipped++; continue; }
-    const name = f.webkitRelativePath || f.name;
+  for (const x of list) {
+    const f = x.file || x; if (f.name === '.DS_Store') { skipped++; continue; }
+    const name = x.path || f.webkitRelativePath || f.name;
     out.push({ key: await hashKey(`${name}|${f.size}|${f.lastModified}`), name, size: f.size, type: f.type, mtime: f.lastModified, read: i => f.slice(i * Link.CH, (i + 1) * Link.CH).arrayBuffer() });
   }
   return { items: out, skipped };
@@ -115,30 +115,49 @@ async function gate() {
   const a = secret('k1'), b = secret('k2');
   show(el('h1', {}, 'Crea il quaderno'), 
     el('div', { className: 'card' }, el('label', { htmlFor: 'k1' }, 'Password (almeno 12 caratteri)'), a, el('label', { htmlFor: 'k2' }, 'Ripeti la password'), b,
-      p('Se la dimentichi, i dati sono persi. Non esiste un recupero. Dopo 10 password sbagliate di fila si cancella tutto.', 'mute'),
+      p('Se la dimentichi, i dati sono persi. Non esiste un recupero. Dopo 5 password sbagliate di fila bisogna aspettare sempre di più, da 3 a 48 ore; alla decima si cancella tutto.', 'mute'),
       btn('Crea', async () => {
         if (a.value.length < 12) throw new Error('La password deve avere almeno 12 caratteri');
         if (a.value !== b.value) throw new Error('Le due password sono diverse');
         away = false; await call('create', [a.value]); unlocked = true; if (away) return lock(); await protection(true); await home();
       }, 'main')));
 }
+const spell = ms => {
+  const m = Math.max(1, Math.ceil(ms / 60000)), h = Math.floor(m / 60), r = m % 60;
+  return [h && (h === 1 ? '1 ora' : h + ' ore'), r && (r === 1 ? '1 minuto' : r + ' minuti')].filter(Boolean).join(' e ');
+};
 function lockScreen(s) {
-  const a = secret('k0');
-  const warn = p('', 'bad'), left = n => { warn.hidden = n >= 10; warn.textContent = n === 1 ? 'Ultimo tentativo: se sbagli ancora, si cancella tutto per sempre.' : `Tentativi rimasti: ${n} di 10. Poi si cancella tutto per sempre.`; }; left(s.left);
+  const a = secret('k0'), warn = p('', 'bad'), form = el('div', { className: 'card' }, el('label', { htmlFor: 'k0' }, 'Password'), a, warn);
+  const big = el('div', { className: 'big' }), info = p('', 'bad'), net = p('', 'mute');
+  const pause = el('div', { className: 'card', id: 'wait' }, el('h2', {}, 'Troppi errori'), p('Potrai riprovare tra:'), big, p('Fino ad allora non si apre nemmeno con la password giusta.', 'mute'), info, net);
+  let timer = 0;
+  const paint = x => {
+    clearTimeout(timer); const w = x.wait > 0, n = x.left; form.hidden = w; pause.hidden = !w; warn.hidden = n >= 10;
+    warn.textContent = n === 1 ? 'Ultimo tentativo: se sbagli ancora, si cancella tutto per sempre.'
+      : `Tentativi rimasti: ${n} di 10. ` + (x.next ? `Se sbagli ancora, dovrai aspettare ${spell(x.next)}.` : 'Poi si cancella tutto per sempre.');
+    info.textContent = n === 1 ? 'Resta un solo tentativo, poi si cancella tutto per sempre.' : `Tentativi rimasti: ${n} di 10.`;
+    if (!w) return;
+    big.textContent = spell(x.wait);
+    net.textContent = x.net ? 'Il conto va avanti anche con Quaderno chiuso. Cambiare l’ora dell’iPhone non serve.' : 'Senza internet il conto va avanti solo con Quaderno aperto.';
+    timer = setTimeout(() => check().catch(() => paint(x)), Math.min(30000, x.wait + 1000));
+  };
+  const check = async () => { if (pause.isConnected && !pause.hidden) paint(await call('waiting')); };
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) check().catch(() => { }); });
   const go = async () => {
     const pw = a.value; if (!pw) throw new Error('Scrivi la password');
     a.value = ''; away = false; const r = await call('unlock', [pw]);
     if (r.wiped) return show(el('h1', {}, 'Tutto distrutto'), p('La password è stata sbagliata 10 volte di fila. Tutti i dati sono stati cancellati per sempre.'), btn('Ricomincia', () => location.reload()));
-    if (r.wrong) { left(r.left); wrongPassword(); throw new Error('Password sbagliata'); }
+    if (r.wrong) { paint(r); wrongPassword(); throw new Error('Password sbagliata'); }
+    if (r.wait > 0) return paint(r);
     unlocked = true; if (away) return lock();       // uscito mentre si apriva
     await protection(true); await home(); if (r.unreadable) note(`${files(r.unreadable)} non si può leggere. Non ho cancellato nulla.`); };
-  show(el('h1', {}, 'Quaderno chiuso'), el('div', { className: 'card' }, el('label', { htmlFor: 'k0' }, 'Password'), a, warn, btn('Apri', go, 'main')),
-    p('Occupa ' + gb(s.disk) + '.', 'mute'), btn('Distruggi tutto', wipeScreen, 'del'));
+  form.append(btn('Apri', go, 'main')); paint(s);
+  show(el('h1', {}, 'Quaderno chiuso'), form, pause, p('Occupa ' + gb(s.disk) + '.', 'mute'));
   a.addEventListener('keydown', e => e.key === 'Enter' && go().catch(x => note(x.message)));
 }
 function wipeScreen() {
   const a = el('input', { type: 'text', id: 'w', autocapitalize: 'characters', autocomplete: 'off' });
-  show(el('h1', {}, 'Distruggi tutto'), p('Cancella per sempre tutti i file e libera lo spazio. Non serve la password e nessun file viene mostrato.'),
+  show(el('h1', {}, 'Distruggi tutto'), p('Cancella per sempre tutti i file e libera lo spazio.'),
     el('div', { className: 'card' }, el('label', { htmlFor: 'w' }, 'Per confermare scrivi DISTRUGGI'), a, btn('Distruggi per sempre', async () => {
       if (a.value.trim().toUpperCase() !== 'DISTRUGGI') throw new Error('Scrivi DISTRUGGI per confermare');
       const u = await call('wipe'); localStorage.removeItem('sciolti'); if (u.entries) throw new Error('Non tutto è stato cancellato: riprova');
@@ -229,18 +248,45 @@ async function receiveScreen() {
   }
 }
 let macIdle = false;      // pagina di invio aperta ma ferma: si puo' aggiornare da sola
-function macHome() {
-  macIdle = true;
-  const go = async list => { if (!list.length) return; macIdle = false; const { items, skipped } = await fromFiles(list); if (!items.length) return macHome();
-    const top = new Set(items.map(x => x.name.includes('/') ? x.name.split('/')[0] : '')), name = top.size === 1 && [...top][0] || 'Invio del ' + new Intl.DateTimeFormat('it-IT', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(Date.now());
-    const albums = [{ name, keys: items.map(x => x.key), from: 'invio:' + await hashKey(items.map(x => x.key).sort().join()) }];
-    const tot = items.reduce((a, x) => a + x.size, 0);
-    show(el('h1', {}, 'Pronto da inviare'), el('div', { className: 'card' }, el('div', { className: 'big' }, gb(tot)), p(`${files(items.length)}, ${exact(tot)}`, 'mute'), skipped ? p(`Escluso ${files(skipped)} di sistema (.DS_Store).`, 'mute') : null, p(`Sull’iPhone: album «${name}»`)),
-      btn('Prepara per AirDrop', () => sendPacks(items, macHome, albums, async () => { const c = sessionStorage.getItem('codice') || Pack.newCode(); sessionStorage.setItem('codice', c); return c; }), 'main'), p('Non serve il Wi-Fi di casa. Crea dei pacchetti cifrati nella cartella Download: serve spazio libero sul Mac pari a circa due volte questi file.', 'mute'),
-      el('details', {}, el('summary', {}, 'Altro modo: collegamento sullo stesso Wi-Fi'), p('Di solito è più lento. I due dispositivi devono stare accesi e sulla stessa rete.', 'mute'), btn('Collega l’iPhone', () => sendScreen(items, macHome, 'L’iPhone ha riletto ogni file e corrisponde all’originale. Prima di cancellare dal Mac, apri qualche file sull’iPhone: dopo sarà l’unica copia.', albums))), btn('Indietro', macHome)); };
-  const a = el('input', { type: 'file', multiple: true, id: 'files', onchange: e => go([...e.target.files]) }), b = el('input', { type: 'file', id: 'folder', onchange: e => go([...e.target.files]) }); b.webkitdirectory = true;
-  show(el('h1', {}, 'Invia dal Mac all’iPhone'), p('I file vanno dal Mac all’iPhone cifrati e senza passare da internet, con AirDrop o sul tuo Wi-Fi. Sul Mac non viene cancellato nulla.'),
-    a, b, btn('Scegli una cartella', () => b.click(), 'main'), btn('Scegli dei file', () => a.click()), p('Ogni invio arriva sull’iPhone in un album suo. Versione ' + VERSION, 'mute'));
+/* file e cartelle trascinati dal Finder, con le sottocartelle */
+async function dropped(dt) {
+  const out = [], walk = async en => {
+    if (en.isFile) return out.push({ file: await new Promise((ok, no) => en.file(ok, no)), path: en.fullPath.replace(/^\//, '') });
+    const r = en.createReader(); for (;;) { const l = await new Promise((ok, no) => r.readEntries(ok, no)); if (!l.length) break; for (const x of l) await walk(x); }
+  };
+  for (const en of [...dt.items].map(x => x.webkitGetAsEntry?.()).filter(Boolean)) await walk(en);
+  return out;
+}
+/* ogni cartella scelta e' un gruppo, che sull'iPhone diventa un album; i file sciolti scelti insieme sono un gruppo */
+let macTake = null;
+for (const t of ['dragover', 'drop']) addEventListener(t, e => {
+  if (iOS || unlocked) return; e.preventDefault();
+  if (t === 'drop' && macTake && document.getElementById('folder')) { const take = macTake, l = dropped(e.dataTransfer); l.then(take).catch(x => note('Non riesco a leggere quello che hai trascinato: ' + x.message)); }
+});
+function macHome(groups = [], skipped = 0) {
+  macIdle = !groups.length;
+  const go = async list => {
+    if (!list.length) return groups.length ? null : note('Nella cartella non ci sono file.');
+    macTake = null; macIdle = false; const r = await fromFiles(list), by = new Map(); let twice = 0;
+    for (const x of r.items) { const d = x.name.split('/').slice(0, -1).join('/'); by.has(d) ? by.get(d).push(x) : by.set(d, [x]); }
+    const all = [...groups], last = d => d.split('/').pop(), ends = [...by.keys()].map(last);      // nome della sottocartella; il percorso intero solo se ce ne sono due uguali
+    for (const [d, items] of [...by].sort((x, y) => x[0].localeCompare(y[0], 'it', { numeric: true }))) {
+      const top = ends.filter(e => e === last(d)).length > 1 ? d.split('/').join(' › ') : last(d);
+      const from = 'invio:' + await hashKey(items.map(x => x.key).sort().join()); if (all.some(g => g.from === from)) { twice++; continue; }
+      all.push({ name: top || 'Invio del ' + new Intl.DateTimeFormat('it-IT', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(Date.now()), items, from });
+    }
+    macHome(all, skipped + r.skipped); if (twice) note('Era già nell’elenco: non l’ho aggiunta due volte.');
+  };
+  macTake = go; const input = (id, folder) => { const x = el('input', { type: 'file', multiple: true, id, onchange: e => go([...e.target.files]).catch(y => note(y.message)) }); if (folder) x.webkitdirectory = true; return x; };
+  const a = input('files'), b = input('folder', true), title = el('h1', {}, groups.length ? 'Pronto da inviare' : 'Invia dal Mac all’iPhone');
+  if (!groups.length) return show(title, p('I file vanno dal Mac all’iPhone cifrati e senza passare da internet, con AirDrop o sul tuo Wi-Fi. Sul Mac non viene cancellato nulla.'),
+    a, b, btn('Scegli le cartelle', () => b.click(), 'main'), btn('Scegli dei file', () => a.click()), p('Per mandare più cartelle insieme puoi anche trascinarle qui dal Finder. Ogni cartella arriva sull’iPhone in un album suo, e anche ogni sottocartella.'), p('Versione ' + VERSION, 'mute'));
+  const items = [...new Map(groups.flatMap(g => g.items).map(x => [x.key, x])).values()], albums = groups.map(g => ({ name: g.name, keys: g.items.map(x => x.key), from: g.from })), sum = l => l.reduce((n, x) => n + x.size, 0), tot = sum(items);
+  show(title, a, b, el('div', { className: 'card' }, el('div', { className: 'big' }, gb(tot)), p(`${files(items.length)}, ${exact(tot)}`, 'mute'), skipped ? p(`Escluso ${files(skipped)} di sistema (.DS_Store).`, 'mute') : null, p(groups.length === 1 ? `Sull’iPhone: album «${groups[0].name}»` : `Sull’iPhone: ${groups.length} album separati`)),
+    groups.length > 1 ? el('div', { className: 'card grp' }, ...groups.map(g => el('div', {}, el('span', {}, el('strong', {}, g.name), el('small', { className: 'mute' }, `${files(g.items.length)}, ${human(sum(g.items))}`)), btn('Togli', () => macHome(groups.filter(x => x !== g), skipped), 'small')))) : null,
+    btn('Aggiungi un’altra cartella', () => b.click()), p('Oppure trascinala qui dal Finder.', 'mute'),
+    btn('Prepara per AirDrop', () => sendPacks(items, () => macHome(), albums, async () => { const c = sessionStorage.getItem('codice') || Pack.newCode(); sessionStorage.setItem('codice', c); return c; }), 'main'), p('Non serve il Wi-Fi di casa. Crea dei pacchetti cifrati nella cartella Download: serve spazio libero sul Mac pari a circa due volte questi file.', 'mute'),
+    el('details', {}, el('summary', {}, 'Altro modo: collegamento sullo stesso Wi-Fi'), p('Di solito è più lento. I due dispositivi devono stare accesi e sulla stessa rete.', 'mute'), btn('Collega l’iPhone', () => sendScreen(items, () => macHome(), 'L’iPhone ha riletto ogni file e corrisponde all’originale. Prima di cancellare dal Mac, apri qualche file sull’iPhone: dopo sarà l’unica copia.', albums))), btn('Ricomincia da capo', () => macHome()));
 }
 
 /* --- avvio --- */
